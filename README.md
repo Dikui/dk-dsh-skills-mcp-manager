@@ -4,7 +4,7 @@
 
 ## 独立项目与版本
 
-本仓库从 `dk-dsh-back` 提取完整插件，源码、客户端构建、测试和安装入口均位于项目根目录，不再依赖 workspace。保留原 Git 历史；独立项目当前版本从 **0.0.1** 开始计数，功能与 DSH 兼容范围没有回退。Skills 管理、递归发现和 MCP 管理继续作为一个完整安装包发布。
+本仓库从 `dk-dsh-back` 提取完整插件，源码、客户端构建、测试和安装入口均位于项目根目录，不再依赖 workspace。保留原 Git 历史；独立项目从 **0.0.1** 起计数（当前 **0.0.2**），功能与 DSH 兼容范围没有回退。Skills 管理、递归发现和 MCP 管理继续作为一个完整安装包发布。
 
 仓库：<https://github.com/Dikui/dk-dsh-skills-mcp-manager>。
 
@@ -13,7 +13,7 @@
 ## 安装与切换
 
 1. 在 DSH 插件管理中停用旧的 `dk-recursive-skills`、`@michengai/dsh-skills-manager` 和 `@oh-agent/dsh-mcp-manager`（保留其数据和技能文件）。不要同时启用，避免重复扫描、注册 API、工具和技能提供器。
-2. 上传本项目生成的 `dk-dsh-skills-mcp-manager-0.0.1.tgz` 并升级/启用同名插件。仅保留这一个插件启用。
+2. 上传本项目生成的 `dk-dsh-skills-mcp-manager-0.0.2.tgz` 并升级/启用同名插件。仅保留这一个插件启用。
 3. 如果插件管理提示需重启，先完整退出并重新启动 DSH，再刷新 GUI 并在设置中打开 **Skills & MCP**；不要仅靠页面刷新保证宿主代码已替换。原 Skills 侧栏入口及入口位置选项统一收敛为此设置入口。
 4. 回滚：停用新版本，恢复旧 Manager 安装包并重新启用独立 `dk-recursive-skills`；旧版各插件用户也可恢复原来的插件组合。
 
