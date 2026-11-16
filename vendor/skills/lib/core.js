@@ -1222,6 +1222,74 @@ function entryPath(root, name) {
 function isDshRoot(root) {
   return typeof root === "string" && resolve(root) === resolve(dshRootPath());
 }
+const BATCH_RESERVED_NAMES = /* @__PURE__ */ new Set(["node_modules", "skill.md"]);
+function validBatchName(name) {
+  return typeof name === "string" && name !== "" && name !== "." && name !== ".." && !name.startsWith(".") && name.length <= MAX_ENTRY_NAME_LENGTH && !BATCH_RESERVED_NAMES.has(name.toLowerCase()) && !/[\\/:*?"<>|\0]/.test(name) && !/[. ]$/.test(name) && !WINDOWS_DEVICE_NAME_RE.test(name) && basename(name) === name;
+}
+function batchDirectoryPath(root, batch) {
+  if (!validBatchName(batch)) return null;
+  const rootPath = resolve(root);
+  const path = resolve(rootPath, batch);
+  return isSameOrDescendant(rootPath, path) && rootPath !== path ? path : null;
+}
+// 批次内技能固定为 <批次>/<技能> 一层；只有 ~/.dsh/skills 支持批次。
+function skillEntryPath(root, name) {
+  const direct = entryPath(root, name);
+  if (direct !== null) return direct;
+  if (!isDshRoot(root)) return null;
+  const parts = typeof name === "string" ? name.split("/") : [];
+  if (parts.length !== 2 || !validBatchName(parts[0]) || !validBatchName(parts[1])) return null;
+  const batch = batchDirectoryPath(root, parts[0]);
+  if (batch === null) return null;
+  const path = resolve(batch, parts[1]);
+  return isSameOrDescendant(batch, path) && batch !== path ? path : null;
+}
+function batchSkillName(name) {
+  const parts = typeof name === "string" ? name.split("/") : [];
+  return parts.length === 2 && validBatchName(parts[0]) && validBatchName(parts[1]) ? parts[0] : null;
+}
+async function checkedBatchDirectory(definition, batch, options = {}) {
+  if (!definition || definition.key !== "dsh" || !isDshRoot(definition.path))
+    return {
+      ok: false,
+      error: `仅 DSH 用户技能目录支持批次: ${batch}`,
+      code: "error.batch.unsupported",
+      params: { name: batch }
+    };
+  const name = typeof batch === "string" ? batch.trim() : "";
+  if (!validBatchName(name))
+    return {
+      ok: false,
+      error: `批次名称不合法: ${batch}`,
+      code: "error.batch.invalid",
+      params: { name: batch }
+    };
+  const path = batchDirectoryPath(definition.path, name);
+  const stat = await lstatOrNull(path);
+  if (stat) {
+    if (stat.isSymbolicLink() || !stat.isDirectory())
+      return {
+        ok: false,
+        error: `批次目录不是安全目录: ${path}`,
+        code: "error.batch.unsafe",
+        params: { path }
+      };
+    const doc = await lstatOrNull(join(path, "SKILL.md"));
+    if (doc && (doc.isFile() || doc.isSymbolicLink()))
+      return {
+        ok: false,
+        error: `批次名称已被技能占用: ${name}`,
+        code: "error.batch.conflict",
+        params: { name }
+      };
+    return { ok: true, name, path, exists: true };
+  }
+  if (options.create === true) {
+    await fs.mkdir(path, { recursive: true });
+    return { ok: true, name, path, exists: false };
+  }
+  return { ok: true, name, path, exists: false };
+}
 function toKebab(s) {
   let t = String(s).trim();
   if (t === "" || /[^\x00-\x7F]/.test(t)) return "";
@@ -1545,7 +1613,9 @@ function defaultManagerState() {
     disabledSkills[root.key] = [];
     enabledSkills[root.key] = [];
   }
-  return { version: 1, sources, disabledSkills, enabledSkills, sidebarEntry: false, categories: /* @__PURE__ */ Object.create(null), categoryMembers: /* @__PURE__ */ Object.create(null), categoryOrder: /* @__PURE__ */ Object.create(null), customNotes: /* @__PURE__ */ Object.create(null) };
+  const disabledBatches = /* @__PURE__ */ Object.create(null);
+  for (const root of userRoots()) disabledBatches[root.key] = [];
+  return { version: 1, sources, disabledSkills, enabledSkills, disabledBatches, sidebarEntry: false, categories: /* @__PURE__ */ Object.create(null), categoryMembers: /* @__PURE__ */ Object.create(null), categoryOrder: /* @__PURE__ */ Object.create(null), customNotes: /* @__PURE__ */ Object.create(null) };
 }
 function validStateSkillName(name) {
   return validDiscoveryName(name);
@@ -1573,6 +1643,16 @@ function validManagerStateDocument(value) {
     return false;
   if (!validPolicyLists(value.disabledSkills) || !validPolicyLists(value.enabledSkills, true))
     return false;
+  if (value.disabledBatches !== void 0) {
+    if (!value.disabledBatches || typeof value.disabledBatches !== "object" || Array.isArray(value.disabledBatches))
+      return false;
+    for (const [key, list] of Object.entries(value.disabledBatches)) {
+      if (!userRoots().some((root) => root.key === key) && !PROJECT_ROOT_KEY_RE.test(key))
+        continue;
+      if (!Array.isArray(list) || list.some((name) => !validBatchName(name)))
+        return false;
+    }
+  }
   if (value.sidebarEntry !== void 0 && typeof value.sidebarEntry !== "boolean") return false;
   for (const root of userRoots()) {
     if (root.key === "dsh") {
@@ -1647,6 +1727,11 @@ function normalizeManagerState(value) {
     if (Array.isArray(enabled))
       normalized.enabledSkills[root.key] = [
         ...new Set(enabled.filter((name) => validStateSkillName(name)))
+      ].sort();
+    const batches = value.disabledBatches && value.disabledBatches[root.key];
+    if (Array.isArray(batches))
+      normalized.disabledBatches[root.key] = [
+        ...new Set(batches.filter((name) => validBatchName(name)))
       ].sort();
   }
   if (value.sources && typeof value.sources === "object" && !Array.isArray(value.sources)) {
@@ -1788,6 +1873,11 @@ function managerSkillOverride(policy, rootKey, name, policyAliases = []) {
   if (inheritedEnable) return true;
   return void 0;
 }
+function batchDisabledFor(policy, root, entry) {
+  if (root.key !== "dsh") return false;
+  const batch = batchSkillName(entry.name);
+  return batch !== null && (policy.disabledBatches?.[root.key] || []).includes(batch);
+}
 function effectiveSkillPolicy(policyResult, root, entry) {
   const override = managerSkillOverride(
     policyResult.state,
@@ -1796,10 +1886,14 @@ function effectiveSkillPolicy(policyResult, root, entry) {
     entry.policyAliases
   );
   const sourceEnabled = root.kind === "project-dsh" || policyResult.state.sources[root.key] !== false;
-  if (policyResult.writable === false || !sourceEnabled || override === false) {
+  const batch = root.key === "dsh" ? batchSkillName(entry.name) : null;
+  const batchDisabled = batchDisabledFor(policyResult.state, root, entry);
+  if (policyResult.writable === false || !sourceEnabled || override === false || batchDisabled) {
     return {
       override,
       sourceEnabled,
+      batch,
+      batchDisabled,
       modelInvocable: false,
       userInvocable: false,
       enabled: false
@@ -1810,6 +1904,8 @@ function effectiveSkillPolicy(policyResult, root, entry) {
   return {
     override,
     sourceEnabled,
+    batch,
+    batchDisabled,
     modelInvocable,
     userInvocable,
     enabled: true
@@ -2181,6 +2277,185 @@ async function setCategoryEnabled(key, categoryId, enabled, log, options = {}) {
       log(enabled ? "policy-enable" : "policy-disable", `${enabled ? "\u542F\u7528" : "\u505C\u7528"} ${ready.rootKey}/${name}\uFF08\u672C\u5730\u7B56\u7565\uFF0C\u6E90\u6587\u4EF6\u4E0D\u53D8\uFF09`);
   return { root: ready.rootKey, categoryId: categoryId || null, enabled: enabled === true, changed: changedNames.length, skipped };
 }
+async function setBatchEnabled(root, batch, enabled, log) {
+  const requested = typeof root === "string" ? rootByKey(root) : root;
+  const definition = await checkedWritableRootDefinition(requested);
+  if (definition && definition.ok === false) return definition;
+  if (!definition) return readonlyError("toggle");
+  const checked = await checkedBatchDirectory(definition, batch);
+  if (checked.ok === false) return checked;
+  const memberNames = (await scanEntries(definition, { metadataOnly: true })).entries.filter((entry) => batchSkillName(entry.name) === checked.name).map((entry) => entry.name);
+  if (memberNames.length === 0)
+    return {
+      ok: false,
+      error: `批次不存在或没有可直接管理的技能: ${checked.name}`,
+      code: "error.batch.notFound",
+      params: { name: checked.name }
+    };
+  const current = await readManagerState();
+  if (current.writable === false) return invalidManagerStateWrite();
+  const list = new Set(current.state.disabledBatches?.[definition.key] || []);
+  const desired = enabled === true;
+  const had = list.has(checked.name);
+  if (desired) list.delete(checked.name);
+  else list.add(checked.name);
+  const changed = desired ? had : !had;
+  if (changed) {
+    current.state.disabledBatches[definition.key] = [...list].sort();
+    await writeManagerState(current.state);
+  }
+  if (log && changed)
+    log(desired ? "batch-enable" : "batch-disable", `${desired ? "\u542F\u7528" : "\u505C\u7528"}批次 ${checked.name}（${memberNames.length} 个技能，本地策略，源文件不变）`);
+  return { root: definition.key, batch: checked.name, enabled: desired, changed, skills: memberNames };
+}
+function renameStateSkill(policy, rootKey, oldName, newName) {
+  let changed = false;
+  for (const field of ["disabledSkills", "enabledSkills"]) {
+    const list = policy[field]?.[rootKey];
+    if (!Array.isArray(list) || !list.includes(oldName)) continue;
+    const next = [...new Set(list.map((name) => name === oldName ? newName : name))].sort();
+    policy[field][rootKey] = next;
+    changed = true;
+  }
+  const disabled = new Set(policy.disabledSkills?.[rootKey] || []);
+  const enabled = policy.enabledSkills?.[rootKey];
+  if (Array.isArray(enabled) && disabled.has(newName) && enabled.includes(newName)) {
+    policy.enabledSkills[rootKey] = enabled.filter((name) => name !== newName);
+    changed = true;
+  }
+  const members = policy.categoryMembers?.[rootKey];
+  if (members && Object.prototype.hasOwnProperty.call(members, oldName)) {
+    const category = members[oldName];
+    delete members[oldName];
+    members[newName] = category;
+    changed = true;
+  }
+  const orders = policy.categoryOrder?.[rootKey];
+  if (orders && typeof orders === "object") {
+    for (const id of Object.keys(orders)) {
+      if (!Array.isArray(orders[id]) || !orders[id].includes(oldName)) continue;
+      orders[id] = [...new Set(orders[id].map((name) => name === oldName ? newName : name))];
+      changed = true;
+    }
+  }
+  const notes = policy.customNotes?.[rootKey];
+  if (notes && Object.prototype.hasOwnProperty.call(notes, oldName)) {
+    const note = notes[oldName];
+    delete notes[oldName];
+    notes[newName] = note;
+    changed = true;
+  }
+  return changed;
+}
+async function moveSkill(root, name, destinationBatch, log, options = {}) {
+  const definition = await checkedWritableRootDefinition(typeof root === "string" ? rootByKey(root) : root);
+  if (definition && definition.ok === false) return definition;
+  if (!definition) return readonlyError("move");
+  if (definition.key !== "dsh" || !isDshRoot(definition.path))
+    return {
+      ok: false,
+      error: "仅 DSH 用户技能目录支持批次移动",
+      code: "error.batch.unsupported"
+    };
+  const sourceName = String(name || "").trim();
+  const resolved = await resolveEntry(definition, sourceName);
+  if (resolved === null)
+    return {
+      ok: false,
+      error: `技能不存在: ${sourceName}`,
+      code: "error.skill.notFound",
+      params: { name: sourceName }
+    };
+  if (resolved.linked === true)
+    return {
+      ok: false,
+      error: `目录链接不能移动: ${resolved.realEntryPath || resolved.docPath}`,
+      code: "error.skill.linked",
+      params: { path: resolved.realEntryPath || resolved.docPath }
+    };
+  const targets = await safeExistingEntryPaths(definition.path, sourceName);
+  if (targets.length === 0)
+    return {
+      ok: false,
+      error: `技能不存在: ${sourceName}`,
+      code: "error.skill.notFound",
+      params: { name: sourceName }
+    };
+  const leaf = sourceName.includes("/") ? sourceName.slice(sourceName.lastIndexOf("/") + 1) : sourceName;
+  if (!validBatchName(leaf))
+    return {
+      ok: false,
+      error: `技能名称不合法: ${sourceName}`,
+      code: "error.skill.notFound",
+      params: { name: sourceName }
+    };
+  const batchName = destinationBatch === void 0 || destinationBatch === null ? "" : String(destinationBatch).trim();
+  let destinationRoot = definition.path;
+  let checked = null;
+  if (batchName !== "") {
+    checked = await checkedBatchDirectory(definition, batchName, { create: true });
+    if (checked.ok === false) return checked;
+    destinationRoot = checked.path;
+  }
+  const destinationName = batchName === "" ? leaf : `${checked.name}/${leaf}`;
+  if (destinationName === sourceName)
+    return { root: definition.key, name: sourceName, destination: destinationName, unchanged: true };
+  const destinationBundle = join(destinationRoot, leaf);
+  const destinationFlat = join(destinationRoot, `${leaf}.md`);
+  for (const path of [destinationBundle, destinationFlat]) {
+    const stat = await lstatOrNull(path);
+    if (!stat) continue;
+    return {
+      ok: false,
+      error: `目标位置已存在同名技能: ${path}`,
+      code: "error.move.conflict",
+      params: { path }
+    };
+  }
+  const moves = targets.map((target) => ({
+    source: target.path,
+    destination: target.fileName.endsWith(".md") && target.fileName === `${sourceName}.md` ? destinationFlat : destinationBundle,
+    target
+  }));
+  const moved = [];
+  try {
+    for (const item of moves) {
+      await fs.mkdir(dirname(item.destination), { recursive: true });
+      await movePathWithFallback(item.source, item.destination, options.renameOptions);
+      moved.push(item);
+    }
+    const current = await readManagerState();
+    if (current.writable !== false && renameStateSkill(current.state, definition.key, sourceName, destinationName)) {
+      try {
+        await writeManagerState(current.state);
+      } catch (caught) {
+        throw caught;
+      }
+    }
+  } catch (caught) {
+    const error = caught;
+    const rollbackFailures = [];
+    for (const item of moved.reverse()) {
+      try {
+        await fs.mkdir(dirname(item.source), { recursive: true });
+        await movePathWithFallback(item.destination, item.source, options.renameOptions);
+      } catch (caught2) {
+        rollbackFailures.push(item.destination);
+      }
+    }
+    if (rollbackFailures.length)
+      throw codedError(`${error?.message || error}；移动回滚失败，内容保留在: ${rollbackFailures.join("、")}`, "error.move.rollbackFailed", { path: rollbackFailures.join("; ") });
+    throw error;
+  }
+  if (log) log("move", `移动 ${sourceName} -> ${destinationName}`);
+  return {
+    root: definition.key,
+    name: sourceName,
+    destination: destinationName,
+    batch: batchName || null,
+    path: destinationBundle
+  };
+}
 async function isNamespaceDirectory(path) {
   if (!(await lstatOrNull(path))?.isDirectory()) return false;
   const doc = await lstatOrNull(join(path, "SKILL.md"));
@@ -2188,7 +2463,7 @@ async function isNamespaceDirectory(path) {
 }
 async function safeExistingEntryPaths(root, name) {
   const paths = [];
-  const bundle = entryPath(root, name);
+  const bundle = skillEntryPath(root, name);
   if (bundle === null) return paths;
   const flat = resolve(root, `${name}.md`);
   const bundleStat = await lstatOrNull(bundle);
@@ -2223,6 +2498,7 @@ async function publishTrashStage(stage, finalPath, metadata, renameOptions) {
   await fs.mkdir(finalPath);
   try {
     for (const fileName of metadata.entries) {
+      await fs.mkdir(dirname(join(finalPath, fileName)), { recursive: true });
       await fs.cp(join(stage, fileName), join(finalPath, fileName), {
         recursive: true,
         dereference: false,
@@ -2320,7 +2596,7 @@ async function deleteSkillImpl(root, name, log, options = {}) {
         return { ok: false, error: `\u6280\u80FD\u76EE\u5F55\u4E0D\u5B89\u5168\uFF0C\u62D2\u7EDD\u5199\u5165: ${target.path}`, code: "error.root.unsafe", params: { path: target.path } };
     }
   } else {
-    const bundle = entryPath(definition.path, name);
+    const bundle = skillEntryPath(definition.path, name);
     if (bundle && await isDirectoryLink(bundle)) return linkedWriteError(bundle);
   }
   const id = options.repositoryTrash?.id || options.catalogTrash?.id || `${Date.now()}-${randomUUID()}`;
@@ -2335,6 +2611,7 @@ async function deleteSkillImpl(root, name, log, options = {}) {
   try {
     for (const target of targets) {
       const destination = join(stage, target.fileName);
+      await fs.mkdir(dirname(destination), { recursive: true });
       inFlight = destination;
       const transferred = await movePathWithFallback(
         target.path,
@@ -2471,6 +2748,7 @@ async function restoreTrash(id, log, options = {}) {
       const destination = join(root, fileName);
       if (!isSameOrDescendant(itemRoot, source) || !isSameOrDescendant(root, destination))
         throw codedError("\u56DE\u6536\u7AD9\u6761\u76EE\u8DEF\u5F84\u975E\u6CD5", "error.trash.invalid", { id });
+      await fs.mkdir(dirname(destination), { recursive: true });
       await movePathWithFallback(source, destination, options.renameOptions);
       moved.push({ source, destination });
     }
@@ -2780,9 +3058,17 @@ async function importSkill(source, log, options = {}) {
   const definition = await checkedWritableRootDefinition(requestedRoot);
   if (definition && definition.ok === false) return definition;
   if (!definition) return readonlyError("create");
-  const targetRoot = definition.path;
   const conflict = options.conflict === "overwrite" ? "overwrite" : "skip";
   const dryRun = options.dryRun === true;
+  const requestedBatch = typeof options.batch === "string" ? options.batch.trim() : "";
+  let targetRoot = definition.path;
+  let batchName = null;
+  if (requestedBatch !== "") {
+    const checked = await checkedBatchDirectory(definition, requestedBatch, { create: false });
+    if (checked.ok === false) return checked;
+    targetRoot = checked.path;
+    batchName = checked.name;
+  }
   const analysis = await analyzeSource(source);
   if (analysis.kind === "none")
     return {
@@ -2907,7 +3193,7 @@ async function importSkill(source, log, options = {}) {
   if (dryRun) {
     await preflightCandidates(pending, conflicts, failed);
     if (pending.length === 0 && conflicts.length === 0) return failureResult();
-    return { kind: analysis.kind, pending, conflicts, failed };
+    return { kind: analysis.kind, batch: batchName, pending, conflicts, failed };
   }
   if (!dryRun && options.beforeImport) await options.beforeImport(pending, conflicts, failed);
   if (pending.length > 0 || conflict === "overwrite" && conflicts.length > 0) {
@@ -2954,7 +3240,7 @@ async function importSkill(source, log, options = {}) {
     for (const c of conflicts) skipped.push({ name: c.name, source: c.source });
   }
   if (failed.length && imported.length === 0) return failureResult();
-  return { kind: analysis.kind, imported, skipped, failed };
+  return { kind: analysis.kind, batch: batchName, imported, skipped, failed };
 }
 function normalizeUploadPath(input) {
   const raw = String(input == null ? "" : input).replace(/\\/g, "/");
@@ -3236,6 +3522,8 @@ async function skillDetail(key, name, options = {}) {
   const summary = entryOf(name, entry.kind, entry.docPath, doc);
   const managerStateResult = await readManagerState();
   const customNote = managerStateResult.state?.customNotes?.[root.key]?.[name] || null;
+  const batch = root.key === "dsh" ? batchSkillName(name) : null;
+  const batchDisabled = batch !== null && (managerStateResult.state.disabledBatches?.[root.key] || []).includes(batch);
   return {
     root: root.key,
     name,
@@ -3244,12 +3532,14 @@ async function skillDetail(key, name, options = {}) {
     customNote,
     path: entry.docPath,
     kind: entry.kind,
+    batch,
+    batchDisabled,
     body: doc.body.trim(),
     document: raw,
     frontmatter: summary.hasFrontmatter ? Object.fromEntries(Object.entries(doc.map)) : null,
     diagnostics: summary.diagnostics,
     loadable: summary.loadable,
-    sourceReadOnly: !root.mutable || entry.linked === true || entryPath(root.path, entry.name) === null
+    sourceReadOnly: !root.mutable || entry.linked === true || skillEntryPath(root.path, entry.name) === null
   };
 }
 async function listProviderCandidates(options = {}) {
@@ -3276,7 +3566,7 @@ async function listProviderCandidates(options = {}) {
     const project = root.scope === "project";
     const policyOnly = root.mutable && root.key !== "agents";
     const overlayRank = group.length > 1 ? Math.min(...group.map((item) => Math.min(item.root.rank, item.entry.providerRank ?? item.root.rank))) - 1 : void 0;
-    const needsOverlay = !policyOnly || group.length > 1 || policy.override !== void 0 || !entry.invocationPolicyValid || policyResult.writable === false || !policy.sourceEnabled;
+    const needsOverlay = !policyOnly || group.length > 1 || policy.override !== void 0 || !entry.invocationPolicyValid || policyResult.writable === false || !policy.sourceEnabled || policy.batchDisabled === true;
     if (!needsOverlay) continue;
     const candidateName = canonicalSkillName({ root, entry, policy });
     if (!KEBAB_RE.test(candidateName)) continue;
@@ -3305,8 +3595,10 @@ async function listProviderCandidates(options = {}) {
       metadata: {
         dshSkillsManager: {
           root: root.key,
-          readOnly: !root.mutable || entry.linked === true || entryPath(root.path, entry.name) === null,
-          sourceReadOnly: !root.mutable || entry.linked === true || entryPath(root.path, entry.name) === null,
+          readOnly: !root.mutable || entry.linked === true || skillEntryPath(root.path, entry.name) === null,
+          sourceReadOnly: !root.mutable || entry.linked === true || skillEntryPath(root.path, entry.name) === null,
+          batch: policy.batch,
+          batchDisabled: policy.batchDisabled,
           policyOnly
         }
       }
@@ -3375,7 +3667,7 @@ function groupLoadableSkillsByName(items) {
   return groups;
 }
 function isCopyDisabled(item) {
-  return !item.policy.sourceEnabled || item.policy.override === false;
+  return !item.policy.sourceEnabled || item.policy.override === false || item.policy.batchDisabled === true;
 }
 function selectSkillWinner(group) {
   return group.find((item) => !isCopyDisabled(item)) || group[0];
@@ -3498,7 +3790,7 @@ async function state(options = {}) {
     const skills = [];
     for (const e of entries) {
       const policy = effectiveSkillPolicy(policyResult, root, e);
-      const managerEnabled = policyResult.writable !== false && policy.sourceEnabled && policy.override !== false;
+      const managerEnabled = policyResult.writable !== false && policy.sourceEnabled && policy.override !== false && policy.batchDisabled !== true;
       skills.push({
         name: e.name,
         declaredName: e.declaredName,
@@ -3516,10 +3808,12 @@ async function state(options = {}) {
         effectiveUserInvocable: policy.userInvocable,
         diagnostics: e.diagnostics,
         path: e.docPath,
+        batch: policy.batch,
+        batchDisabled: policy.batchDisabled,
         categoryId: policyResult.state.categoryMembers[root.key]?.[e.name] || null,
         customNote: policyResult.state.customNotes?.[root.key]?.[e.name] || null,
         linked: e.linked === true,
-        sourceReadOnly: !root.mutable || e.linked === true || entryPath(root.path, e.name) === null
+        sourceReadOnly: !root.mutable || e.linked === true || skillEntryPath(root.path, e.name) === null
       });
       all.push({
         root,
@@ -3528,6 +3822,26 @@ async function state(options = {}) {
         policy,
         view: skills[skills.length - 1]
       });
+    }
+    const batches = [];
+    if (root.key === "dsh") {
+      const grouped = new Map();
+      for (const skill of skills) {
+        if (skill.batch === null) continue;
+        const row = grouped.get(skill.batch) || { name: skill.batch, skills: [] };
+        row.skills.push(skill.name);
+        grouped.set(skill.batch, row);
+      }
+      for (const row of [...grouped.values()].sort((left, right) => left.name.localeCompare(right.name))) {
+        const disabled = (policyResult.state.disabledBatches?.[root.key] || []).includes(row.name);
+        batches.push({
+          name: row.name,
+          path: join(root.path, row.name),
+          enabled: policyResult.writable !== false && !disabled,
+          available: policyResult.writable !== false,
+          skills: row.skills.sort()
+        });
+      }
     }
     result.roots.push({
       key: root.key,
@@ -3552,6 +3866,7 @@ async function state(options = {}) {
       truncated: truncated === true,
       enabled: policyResult.writable !== false && (root.kind === "project-dsh" || policyResult.state.sources[root.key] !== false),
       skills,
+      batches,
       categories: policyResult.state.categories[root.key] || [],
       categoryOrder: policyResult.state.categoryOrder[root.key] || {}
     });
@@ -3618,6 +3933,7 @@ export {
   logPath,
   managerHomePath,
   managerStatePath,
+  moveSkill,
   moveSkillInCategory,
   parseBoolValue,
   parseSkillDoc,
@@ -3638,6 +3954,7 @@ export {
   rootPathConfigPath,
   scanCustomSourceCandidates,
   scanEntries,
+  setBatchEnabled,
   setCategoryEnabled,
   setEntryLocation,
   setRootPath,
@@ -3646,6 +3963,7 @@ export {
   setSkillNote,
   setSourceEnabled,
   skillDetail,
+  skillEntryPath,
   state,
   toKebab,
   trashRootPath,

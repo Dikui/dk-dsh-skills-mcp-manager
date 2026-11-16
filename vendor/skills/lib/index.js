@@ -10,6 +10,8 @@ import {
   moveSkillInCategory,
   setCategoryEnabled,
   setSkillNote,
+  setBatchEnabled,
+  moveSkill,
   importSkill,
   importUploadedSkill,
   browseDirectories,
@@ -567,6 +569,21 @@ function apply(ctx, config) {
       fetch: (req) => handlePost(req, async (b, scope) => setSkillEnabled(await requestRoot(String(b.root || "dsh"), scope?.projectCwds, req.headers.get("x-dsh-skills-session")), String(b.name || ""), false, log), { afterSuccess: afterWrite })
     },
     {
+      path: `${API_PREFIX}/batch-enable`,
+      methods: ["POST"],
+      fetch: (req) => handlePost(req, (b) => setBatchEnabled(String(b.root || "dsh"), String(b.batch || ""), true, log), { afterSuccess: afterWrite })
+    },
+    {
+      path: `${API_PREFIX}/batch-disable`,
+      methods: ["POST"],
+      fetch: (req) => handlePost(req, (b) => setBatchEnabled(String(b.root || "dsh"), String(b.batch || ""), false, log), { afterSuccess: afterWrite })
+    },
+    {
+      path: `${API_PREFIX}/batch-move`,
+      methods: ["POST"],
+      fetch: (req) => handlePost(req, (b) => moveSkill(String(b.root || "dsh"), String(b.name || ""), b.batch === void 0 ? "" : String(b.batch), log), { afterSuccess: afterWrite })
+    },
+    {
       path: `${API_PREFIX}/source-enable`,
       methods: ["POST"],
       fetch: (req) => handlePost(req, (b, scope) => setSourceEnabled(String(b.root || ""), true, log, scopedOptions(scope, req.headers.get("x-dsh-skills-session"))), { afterSuccess: afterWrite })
@@ -688,6 +705,7 @@ function apply(ctx, config) {
         return importSkill(String(b.source || ""), log, {
           conflict: b.conflict === "overwrite" ? "overwrite" : "skip",
           dryRun: b.dryRun === true,
+          ...typeof b.batch === "string" && b.batch.trim() ? { batch: b.batch.trim() } : {},
           ...target ? { root: target.root } : b.root === "agents" ? { root: await requestRoot("agents", void 0, req.headers.get("x-dsh-skills-session")) } : {}
         });
       }, { afterSuccess: (b) => {
@@ -702,6 +720,7 @@ function apply(ctx, config) {
         if (target && "ok" in target && target.ok === false) return target;
         return importUploadedSkill({ name: b.name, entries: b.entries, zip: b.zip }, log, {
           conflict: b.conflict === "overwrite" ? "overwrite" : "skip",
+          ...typeof b.batch === "string" && b.batch.trim() ? { batch: b.batch.trim() } : {},
           ...target ? { root: target.root } : b.root === "agents" ? { root: await requestRoot("agents", void 0, req.headers.get("x-dsh-skills-session")) } : {}
         });
       }, { afterSuccess: afterWrite, maxBytes: MAX_UPLOAD_BODY_BYTES })
