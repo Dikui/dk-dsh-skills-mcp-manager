@@ -2,7 +2,7 @@
 
 - 默认目标：`origin`，`https://github.com/Dikui/dk-dsh-skills-mcp-manager.git`，`main`。
 - 提交信息沿用 Conventional Commits。
-- 插件版本文件：根目录 `package.json` 的 `version`，以及 `package-lock.json` 顶层和根包版本；独立项目初始版本按用户要求设为 0.0.1，后续依明确版本意图更新。
+- 插件版本文件：根目录 `package.json` 的 `version`，以及 `package-lock.json` 顶层和根包版本；默认升修订号，用户明确指定版本或要求不升时除外。
 - 统一管理插件的生成客户端和固定版本 vendor 是用户确认保留的交付文件；安装归档仍按 .gitignore 排除。
 - 用户已确认保留上游 CRLF、示例路径和本次新增依赖锁；这些告警不代表真实本机数据。
 
