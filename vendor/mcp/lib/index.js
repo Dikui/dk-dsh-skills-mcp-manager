@@ -27,7 +27,12 @@ import { mcpEntries } from './dsh.js';
 
 export const name = 'mcp-manager';
 
-export const inject = ['webServer', 'tools', 'configEditor', 'workspaceRegistry'];
+/*
+ * `connection` carries the composition's trust fence for `/api`. The route
+ * below registers a longer prefix, which the host dispatches before that
+ * channel, so the fence would never run for it without this dependency.
+ */
+export const inject = ['webServer', 'tools', 'configEditor', 'workspaceRegistry', 'connection'];
 
 const ROUTE = '/api/dsh-mcp-manager';
 
@@ -84,18 +89,33 @@ function statusFor(result) {
   return 400;
 }
 
-/** Reject cross-origin and non-JSON mutations, matching host server policy. */
-function validateOrigin(req) {
-  const host = typeof req.headers.host === 'string' ? req.headers.host : '';
-  if (!/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(host)) return 'forbidden host';
-  if (req.headers['sec-fetch-site'] === 'cross-site') return 'forbidden cross-site request';
-  const origin = req.headers.origin;
-  if (typeof origin === 'string') {
-    try {
-      if (new URL(origin).host !== host) return 'forbidden origin';
-    } catch {
-      return 'forbidden origin';
-    }
+/**
+ * Apply the composition's own trust fence to one request on this route.
+ *
+ * The host dispatches the longest matching prefix first, so `/api/dsh-mcp-manager`
+ * pre-empts the `/api` channel that would otherwise apply the Host fence and
+ * browser authentication. Delegating to `connection.requestRejection` applies
+ * that same gate here — loopback, the listener's bind address and
+ * `trustedHosts`, the cross-site/Origin fences, and the login cookie — instead
+ * of duplicating it: the hand-written loopback-only check this replaced refused
+ * the very bind address the host accepts (an unreachable page from the LAN) and
+ * left the route readable without a session.
+ *
+ * A missing service fails closed: this route must never be the one path that
+ * serves without authentication.
+ *
+ * @returns the refusal to send, or null when the request may continue.
+ */
+function refusal(ctx, req) {
+  const connection = typeof ctx.get === 'function' ? ctx.get('connection') : undefined;
+  if (!connection || typeof connection.requestRejection !== 'function') {
+    return { status: 503, code: 'error.proto.unavailable', error: 'connection service unavailable' };
+  }
+  const status = connection.requestRejection({ headers: req.headers });
+  if (status === 401) return { status, code: 'error.proto.unauthorized', error: 'unauthorized' };
+  if (status === 403) return { status, code: 'error.proto.forbidden', error: 'forbidden host or origin' };
+  if (status !== undefined && status !== null) {
+    return { status: 503, code: 'error.proto.unavailable', error: 'connection service unavailable' };
   }
   return null;
 }
@@ -655,8 +675,8 @@ export function apply(ctx, config = {}) {
       path: ROUTE,
       handler: async (req, res) => {
         try {
-          const originError = validateOrigin(req);
-          if (originError) { json(res, 403, { ok: false, code: 'error.proto.forbidden', error: originError }); return; }
+          const refused = refusal(ctx, req);
+          if (refused) { json(res, refused.status, { ok: false, code: refused.code, error: refused.error }); return; }
           const url = new URL(req.url ?? '/', 'http://localhost');
           const path = url.pathname.replace(/\/+$/, '');
           if (req.method === 'GET' || req.method === 'HEAD') {
@@ -682,7 +702,7 @@ export function apply(ctx, config = {}) {
           /*
            * A custom header cannot be set by a cross-site form or a plain
            * <script>/<img> request, so requiring it (on top of the JSON
-           * content-type and the origin check) is what makes a mutation
+           * content-type and the host trust fence) is what makes a mutation
            * unreachable without our own page or an explicit caller. Checked
            * before the body is read so a refusal costs nothing.
            */
