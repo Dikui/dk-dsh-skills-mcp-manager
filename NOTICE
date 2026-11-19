@@ -12,4 +12,5 @@ The Skills core and discovery scanner are modified for shared recursive discover
 policy access, filesystem access checks, and namespace-directory write protection.
 The former dk-recursive-skills provider is now included as recursive-skills.js. build.js adapts the generated client
 to expose both pages under one settings entry and hide unsupported nested deletes.
+The two backend managers omit their upstream chat management tools; their settings APIs remain available.
 Backend composition and unified navigation are additions by this project.

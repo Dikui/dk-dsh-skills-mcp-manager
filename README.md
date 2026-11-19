@@ -1,6 +1,6 @@
 # dk-dsh-skills-mcp-manager
 
-一个安装包、一个 **Skills & MCP** 设置入口，分页复用 Skills Manager 1.4.1 和 MCP Manager 0.1.6 的完整业务页面与后端。固定版本实现随包分发，并内置原 `dk-recursive-skills` 的递归发现能力，不再需要独立发现插件。
+一个安装包、一个 **Skills & MCP** 设置入口，分页复用 Skills Manager 1.4.1 和 MCP Manager 0.1.6 的设置页面及其后端，不提供这两个管理器的聊天管理工具。固定版本实现随包分发，并内置原 `dk-recursive-skills` 的递归发现能力，不再需要独立发现插件。
 
 ## 独立项目与版本
 
@@ -12,12 +12,12 @@
 
 ## 安装与切换
 
-1. 在 DSH 插件管理中停用旧的 `dk-recursive-skills`、`@michengai/dsh-skills-manager` 和 `@oh-agent/dsh-mcp-manager`（保留其数据和技能文件）。不要同时启用，避免重复扫描、注册 API、工具和技能提供器。
+1. 在 DSH 插件管理中停用旧的 `dk-recursive-skills`、`@michengai/dsh-skills-manager` 和 `@oh-agent/dsh-mcp-manager`（保留其数据和技能文件）。不要同时启用，避免重复扫描、注册 API 和技能提供器。
 2. 上传本项目生成的 `dk-dsh-skills-mcp-manager-0.0.2.tgz` 并升级/启用同名插件。仅保留这一个插件启用。
 3. 如果插件管理提示需重启，先完整退出并重新启动 DSH，再刷新 GUI 并在设置中打开 **Skills & MCP**；不要仅靠页面刷新保证宿主代码已替换。原 Skills 侧栏入口及入口位置选项统一收敛为此设置入口。
 4. 回滚：停用新版本，恢复旧 Manager 安装包并重新启用独立 `dk-recursive-skills`；旧版各插件用户也可恢复原来的插件组合。
 
-数据目录、API 路径、工具名及写入保护沿用原插件；无需搬迁技能、MCP 配置、分类或备份。现有 Manager 参数分别放入 `config.skills` 和 `config.mcp`；旧 `dk-recursive-skills` 的文件系统参数迁到 `config.skills.filesystem`，默认无需配置。此迁移不会自动修改当前运行中的配置。
+本插件不再注册 `mcp_manage` 和 `create_skill` 聊天管理工具。请在 **Skills & MCP** 设置页管理 MCP、创建或安装技能；已接入的 MCP 服务提供的工具和已启用技能仍可在聊天中调用。数据目录、HTTP API 路径及写入保护沿用原插件；无需搬迁技能、MCP 配置、分类或备份。现有 Manager 参数分别放入 `config.skills` 和 `config.mcp`；旧 `dk-recursive-skills` 的文件系统参数迁到 `config.skills.filesystem`，默认无需配置。此迁移不会自动修改当前运行中的配置。
 
 ```yaml
 config:
@@ -60,7 +60,7 @@ npm test
 npm pack
 ```
 
-目标宿主：DSH 0.2.2-rc.3，peer 版本精确锁定。递归模块依赖官方导出的 `FileSystemSkillProvider.roots` 和 `watchManager` 实现钩子；升级宿主必须重新验证。`vendor/` 基于安装版本并保留许可证；Skills 后端包含本项目的嵌套发现与分类目录保护修复；`build.js` 适配客户端入口、移除上游反馈按钮并使用宿主主按钮配色，`client-main.js` 提供统一导航。升级上游版本时必须重新验证构建锚点及 GUI。
+目标宿主：DSH 0.2.2-rc.3，peer 版本精确锁定。递归模块依赖官方导出的 `FileSystemSkillProvider.roots` 和 `watchManager` 实现钩子；升级宿主必须重新验证。`vendor/` 基于安装版本并保留许可证；Skills 后端包含本项目的嵌套发现与分类目录保护修复；`build.js` 适配客户端入口、移除上游反馈按钮并使用宿主主按钮配色，`client-main.js` 提供统一导航。构建只生成客户端，不会从上游同步后端。手动更新 `vendor/` 时，须保留两个管理后端不注册聊天工具的本地改动，运行 `node --test test/mcp-route.test.js test/skills-route.test.js` 检查注册边界和设置 API，再验证构建锚点及 GUI。
 
 自动检查覆盖后端组合/配置、客户端单入口注册、分页切换、上下文透传和卸载清理；不替代真实宿主中的端到端操作验收。此包未自动替换当前运行中的插件。
 

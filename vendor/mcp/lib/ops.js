@@ -1,9 +1,5 @@
 /**
- * Mutations: the operations the UI buttons and the agent tool both call.
- *
- * Both callers go through these exact functions (see the plugin reference on
- * user actions and agent tools): one implementation, two entry points, so the
- * tool's result and the UI's result cannot drift apart.
+ * Mutations used by the MCP manager's HTTP routes.
  *
  * Every write is a guarded compare-and-set against the file hash the caller
  * read (see store.mutate). Project-scope targets additionally refuse literal
@@ -232,7 +228,7 @@ export async function addServers(deps, input = {}) {
   const parsed = input.config !== undefined || input.server === undefined
     ? parseServerConfig(input.config)
     : (() => {
-      /* The agent tool and older callers may still pass one canonical server. */
+      /* Older callers may still pass one canonical server. */
       const server = input.server;
       if (!server || typeof server !== 'object' || !String(server.name ?? '').trim()) {
         return invalidInput('error.input.server', 'server is required', 'config');

@@ -42,7 +42,7 @@ import { listClawHub, searchClawHub } from "./clawhub-catalog.js";
 import { searchSkillsSh } from "./skills-sh-catalog.js";
 import { loadCatalogPackage, readCatalogSkill } from "./catalog-skill.js";
 const name = "skills-manager";
-const inject = ["connection", "skills", "tools", "sessions"];
+const inject = ["connection", "skills", "sessions"];
 const CLIENT_MARKER_HEADER = "x-dsh-skills-manager";
 const MAX_LOG_BYTES = 1 << 20;
 const MAX_UPLOAD_BODY_BYTES = 88 << 20;
@@ -225,25 +225,6 @@ function registerAgentSkillProviders(ctx, invalidators) {
     registrations.clear();
   };
 }
-function isDangerFullAccess(ctx, exec) {
-  try {
-    const agent = exec?.agent;
-    const session = agent?.session;
-    const sandboxPolicy = ctx.sandboxPolicy || (typeof ctx.get === "function" ? ctx.get("sandboxPolicy") : void 0) || (agent?.ctx && typeof agent.ctx.get === "function" ? agent.ctx.get("sandboxPolicy") : void 0) || agent?.ctx && agent.ctx.sandboxPolicy;
-    if (sandboxPolicy && typeof sandboxPolicy.resolve === "function") {
-      const resolved = sandboxPolicy.resolve(session ? { session } : {});
-      if (resolved?.mode === "danger-full-access") return true;
-    }
-    const sessionProjections = ctx.sessionProjections || (typeof ctx.get === "function" ? ctx.get("sessionProjections") : void 0) || (agent?.ctx && typeof agent.ctx.get === "function" ? agent.ctx.get("sessionProjections") : void 0) || agent?.ctx && agent.ctx.sessionProjections;
-    if (session && sessionProjections && typeof sessionProjections.stateOf === "function") {
-      const mode = sessionProjections.stateOf(session, "sandboxMode");
-      if (mode === "danger-full-access") return true;
-    }
-    return false;
-  } catch {
-    return false;
-  }
-}
 function apply(ctx, config) {
   const log = makeLog();
   const repositories = createRepositoryManager({
@@ -267,57 +248,6 @@ function apply(ctx, config) {
   };
   ctx.effect(() => ctx.skills.registerProvider((control) => externalSkillProvider(control, providerInvalidators)), "skills-manager global external skills provider");
   ctx.effect(() => registerAgentSkillProviders(ctx, providerInvalidators), "skills-manager agent-scoped external skills providers");
-  if (ctx.tools && typeof ctx.tools.register === "function") {
-    ctx.effect(() => ctx.tools.register({
-      name: "create_skill",
-      description: "Create a new local DSH skill in DSH_HOME/skills. Use only when the user explicitly asks to create or save a reusable skill.",
-      parameters: {
-        type: "object",
-        properties: {
-          name: { type: "string", description: "Skill name; it will be normalized to kebab-case." },
-          description: { type: "string", description: "A concise routing description for when to use the skill." },
-          body: { type: "string", description: "Markdown instructions that form the skill body." }
-        },
-        required: ["name", "description", "body"],
-        additionalProperties: false
-      },
-      output: {
-        schema: { type: "object" },
-        render: (_args, value) => [{ type: "text", text: value && value.ok === false ? `Skill creation failed${typeof value.code === "string" ? ` (${value.code})` : ""}.` : `Created DSH skill ${value.name} at ${value.path}` }]
-      },
-      async execute(args) {
-        return enqueueMutation(async () => {
-          const result = await createSkill(args, log);
-          if (!result || result.ok !== false) afterWrite();
-          return result;
-        });
-      },
-      presentCall(args) {
-        return { card: "generic", title: "Create DSH skill", kind: "edit", rawInput: args && args.name ? String(args.name) : void 0 };
-      }
-    }), "skills-manager create_skill tool");
-    if (typeof ctx.on === "function") {
-      const registerPreExecute = () => ctx.on("tools/pre-execute", (exec, next) => {
-        if (exec && exec.name === "create_skill") {
-          if (isDangerFullAccess(ctx, exec)) return next();
-          return Promise.resolve({
-            kind: "ask",
-            reason: "Create a new skill under DSH_HOME/skills",
-            displayReason: {
-              en: "Create a new skill under DSH_HOME/skills",
-              zh: "\u5728 DSH_HOME/skills \u76EE\u5F55\u4E0B\u521B\u5EFA\u65B0\u6280\u80FD"
-            }
-          });
-        }
-        return next();
-      });
-      if (typeof ctx.effect === "function") {
-        ctx.effect(registerPreExecute, "skills-manager create_skill pre-execute guard");
-      } else {
-        registerPreExecute();
-      }
-    }
-  }
   const API_PREFIX = "/api/michengai/dsh-skills-manager";
   const projectOptions = (sessionId) => ({ projectCwds: activeSessionCwds(ctx, sessionId ?? void 0) });
   const workspaceTarget = async (body) => {

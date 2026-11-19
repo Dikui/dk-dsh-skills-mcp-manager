@@ -389,8 +389,7 @@ export function scanAll({ store, configEditor, projectRoots = [], reveal = false
     }
   }
 
-  /* Counted here so the page and the agent share one number instead of each
-     recomputing it from `servers` with slightly different filters. */
+  /* Count mounted servers from the same load records returned by the API. */
   const loadSummary = { mounted: 0, loaded: 0, failed: 0, off: 0, pending: 0, unknown: 0 };
   for (const node of matrix.values()) {
     const status = node.load?.status;

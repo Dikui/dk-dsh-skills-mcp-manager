@@ -141,8 +141,7 @@ return module.exports;
  * Client side of the MCP manager: one settings page listing every MCP server
  * found anywhere on this machine, grouped by the file that declares it.
  *
- * The page reads and writes only through the Host routes it registers, so the
- * agent tool and this UI share one implementation. Nothing here scans the
+ * The page reads and writes only through the Host routes. Nothing here scans the
  * filesystem: a browser cannot, and pretending otherwise would produce a second
  * source of truth.
  *
@@ -1186,7 +1185,7 @@ return module.exports;
       /*
        * Send the pasted configuration to the host.
        *
-       * The host parses and validates it (the agent tool reaches the same route),
+       * The host parses and validates it,
        * so this is only about showing the outcome well: a batch that fully lands
        * closes the dialog, and a batch with refusals keeps the dialog open with
        * the per-entry reasons, because that is where the user can fix the JSON.
