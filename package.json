@@ -1,6 +1,6 @@
 {
   "name": "dk-dsh-skills-mcp-manager",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "repository": {
     "type": "git",
     "url": "https://github.com/Dikui/dk-dsh-skills-mcp-manager.git"
@@ -34,11 +34,11 @@
     "fflate": "0.8.3"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-skill-filesystem": "0.2.2-rc.3"
+    "@deepseek-ai/dsh-skill-filesystem": ">=0.2.2-rc.3 <0.3.0"
   },
   "engines": {
     "node": "^22.19.0 || >=24.0.0",
-    "dsh": "0.2.2-rc.3"
+    "dsh": ">=0.2.2-rc.3 <0.3.0"
   },
   "dsh": {
     "manifestVersion": 1,
