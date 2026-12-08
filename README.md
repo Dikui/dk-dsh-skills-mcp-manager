@@ -51,13 +51,16 @@ DSH 用户技能根支持一层批次目录：`~/.dsh/skills/<批次>/<技能>/`
 
 内置 provider 名称为 `dsh-skills-manager-recursive`。保留官方来源优先级并加 0.5，让已有官方同来源条目优先；Manager 的启停策略 provider 继续负责覆盖调用权限。每个已扫描目录复用一个官方 watcher；大目录有额外监听成本，不要把根设置成整个主目录或代码仓库。
 
-## 开发验证
+## 打包与开发验证
+
+干净检出后可直接执行 `npm pack`，无需先安装依赖。打包只构建客户端，不运行测试。
+
+在 CI 或发布前单独安装依赖、构建并运行测试：
 
 ```sh
 npm ci
 npm run build
 npm test
-npm pack
 ```
 
 目标宿主：DSH 0.2.2-rc.3，peer 版本精确锁定。递归模块依赖官方导出的 `FileSystemSkillProvider.roots` 和 `watchManager` 实现钩子；升级宿主必须重新验证。`vendor/` 基于安装版本并保留许可证；Skills 后端包含本项目的嵌套发现与分类目录保护修复；`build.js` 适配客户端入口、移除上游反馈按钮并使用宿主主按钮配色，`client-main.js` 提供统一导航。构建只生成客户端，不会从上游同步后端。手动更新 `vendor/` 时，须保留两个管理后端不注册聊天工具的本地改动，运行 `node --test test/mcp-route.test.js test/skills-route.test.js` 检查注册边界和设置 API，再验证构建锚点及 GUI。
