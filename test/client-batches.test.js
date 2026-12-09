@@ -71,3 +71,28 @@ test('generated Skills page renders batches as collapsible source groups', async
   assert.equal(actions[0][1].root, 'dsh');
   assert.equal(actions[0][1].batch, 'gungnir');
 });
+
+// small/spec — repository and catalog installs must send the optional batch
+// selected in the destination picker, and repository dialogs default it to the
+// source owner.
+test('generated Skills page forwards install batches to the backend', async () => {
+  const source = await readFile(new URL('../client.js', import.meta.url), 'utf8');
+  assert.ok(source.includes('function BatchPayload('), 'batch payload helper missing');
+  assert.ok(source.includes('BatchPayload(Ce(c),c)'), 'repository install payload missing batch');
+  assert.ok(source.includes('BatchPayload(Ce(te),te)'), 'bulk/catalog install payload missing batch');
+  assert.ok(source.includes('value:te.batch'), 'batch destination field missing');
+  assert.ok(source.includes('String(s.owner).toLowerCase()'), 'repository batch default missing');
+  assert.ok(source.includes('t.installedRoot==="dsh"?{batch:t.batch||""}'), 'copy batch payload missing');
+
+  const context = {
+    Object,
+    o: (type, props, ...children) => ({ type, props, children: children.flat(Infinity) }),
+  };
+  vm.runInNewContext(`${source.slice(source.indexOf('function BatchPayload('), source.indexOf('function BatchSection('))}\nthis.__payload = BatchPayload;`, context);
+  const base = { root: 'dsh' };
+  const payload = context.__payload(base, { batch: ' gungnir ' });
+  assert.equal(payload.root, 'dsh');
+  assert.equal(payload.batch, 'gungnir');
+  assert.equal(context.__payload(base, { batch: '   ' }), base);
+  assert.equal(context.__payload(base, null), base);
+});

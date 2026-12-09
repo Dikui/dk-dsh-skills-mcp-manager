@@ -19,7 +19,11 @@ assert(skills.includes(categoryAnchor), 'Skills category group anchor changed');
 skills = skills.replace(categoryAnchor, categoryAnchor.replace('function Hr(', 'function Hr0('));
 const sourceAnchor = 'function Ke(a,n,f,N){var w=(f||$)';
 assert(skills.includes(sourceAnchor), 'Skills source component anchor changed');
-const batchRuntime = `function BatchSection(a,b,rows,scope,f,N){
+const batchRuntime = `function BatchPayload(p,d){
+  var b=d&&typeof d.batch==="string"?d.batch.trim():"";
+  return b?Object.assign({},p,{batch:b}):p;
+}
+function BatchSection(a,b,rows,scope,f,N){
   var key=JSON.stringify(["batch",N||"",a.key,b.name]);
   var open=U[key]===void 0?!!(ce||K.status):U[key];
   var all=scope||rows;
@@ -62,6 +66,34 @@ function Hr(a,n,f,N,w){
 }
 `;
 skills = skills.replace(sourceAnchor, batchRuntime + sourceAnchor);
+
+// Repository and catalog installs carry the destination's batch into the
+// existing install endpoints. Uploaded/local imports keep their own modal.
+const repoInstallPayload = 'let i=s==="install"?Ce(c):t.copy&&ne(t.copy)';
+assert(skills.includes(repoInstallPayload), 'Skills repository install payload anchor changed');
+skills = skills.replace(repoInstallPayload, 'let i=s==="install"?BatchPayload(Ce(c),c):t.copy&&ne(t.copy)');
+const bulkInstallPayload = 'let y=t.op==="install"?Ce(te):null;';
+assert(skills.includes(bulkInstallPayload), 'Skills bulk install payload anchor changed');
+skills = skills.replace(bulkInstallPayload, 'let y=t.op==="install"?BatchPayload(Ce(te),te):null;');
+const catalogInstallPayload = 's=Ce(te);return X(async()=>{let c=await k("/catalog/install"';
+assert(skills.includes(catalogInstallPayload), 'Skills catalog install payload anchor changed');
+skills = skills.replace(catalogInstallPayload, 's=BatchPayload(Ce(te),te);return X(async()=>{let c=await k("/catalog/install"');
+
+// Default the batch field to the repository owner when an install dialog
+// opens, so repository skills land under their source by default.
+const installDialog = 'function Ea(t,s,c,i){xe.current||t==="uninstall"&&(!i||!i.canUninstall||!ne(i))||(J(null),Z({type:t,repo:s,skill:c,copy:i}))}';
+assert(skills.includes(installDialog), 'Skills install dialog anchor changed');
+skills = skills.replace(installDialog, 'function Ea(t,s,c,i){xe.current||t==="uninstall"&&(!i||!i.canUninstall||!ne(i))||(J(null),t==="install"&&s&&s.owner&&dt(function(x){return Object.assign({},x,{batch:String(s.owner).toLowerCase().replace(/[^a-z0-9._-]+/g,"-")})}),Z({type:t,repo:s,skill:c,copy:i}))}');
+
+const copyPayload = 'return t.installedRoot==="dsh"||t.installedRoot==="agents"?{root:t.installedRoot}:null';
+assert(skills.includes(copyPayload), 'Skills copy payload anchor changed');
+skills = skills.replace(copyPayload, 'return t.installedRoot==="dsh"||t.installedRoot==="agents"?{root:t.installedRoot,...t.installedRoot==="dsh"?{batch:t.batch||""}:{}}:null');
+
+const destinationPicker = 'l(be,{t:u,value:te,disabled:W,allowAgents:!0,workspaces:Re,userDestinations:ie,onChange:i=>{xe.current||dt({...te,...i})}})';
+assert.equal(skills.split(destinationPicker).length - 1, 2, 'Skills destination picker anchor changed');
+const destinationPickerWithReset = destinationPicker.replace('dt({...te,...i})', 'dt({...te,...i,...((i.scope&&i.scope!=="user")||(i.location&&i.location!=="dsh"))?{batch:""}:{}})');
+const batchField = `,te.scope==="user"&&te.location==="dsh"?l("label",{className:"dssm-field"},l("span",{className:"dssm-label"},u("format.locale")==="zh-CN"?"\\u6279\\u6B21":"Batch"),l("input",{type:"text",value:te.batch||"",placeholder:u("format.locale")==="zh-CN"?"\\u6765\\u6E90\\u540D\\uFF0C\\u5982 gungnir\\uFF1B\\u7559\\u7A7A\\u5B89\\u88C5\\u5230\\u6839\\u76EE\\u5F55":"Source name, e.g. gungnir; empty for root",onChange:i=>{xe.current||dt({...te,batch:i.target.value})},style:{width:"100%",padding:"8px 10px",borderRadius:"8px",border:"1px solid var(--dsw-alias-border-secondary, #d0d0d0)",background:"var(--dsw-alias-bg-primary, #fff)",color:"inherit"}}),l("p",{className:"dssm-note"},u("format.locale")==="zh-CN"?"\\u6279\\u6B21\\u53EA\\u80FD\\u7528\\u4E8E DSH \\u7528\\u6237\\u6280\\u80FD\\u76EE\\u5F55\\uFF0C\\u4E14\\u540C\\u4E00\\u6279\\u6B21\\u53EA\\u80FD\\u653E\\u540C\\u4E00\\u6765\\u6E90\\u3002":"Batches are DSH user skills only; one batch holds one source.")):null`;
+skills = skills.replaceAll(destinationPicker, destinationPickerWithReset + batchField);
 
 const batchMenuAnchor = 'n.installSource&&n.linked!==!0&&s.push({value:"update",label:e("repo.manageUpdate")})';
 assert(skills.includes(batchMenuAnchor), 'Skills batch move menu anchor changed');

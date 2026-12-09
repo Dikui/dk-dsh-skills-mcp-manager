@@ -25,6 +25,7 @@ async function recordInstallRoot(record, registered, indexed) {
 }
 const targetIdentity = (path) => process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path);
 const installationSourceKey = (rootPath, name) => JSON.stringify([targetIdentity(rootPath), name]);
+const recordSkillName = (record) => record.batch ? `${record.batch}/${record.name}` : record.name;
 async function selectInstallRecord(records, input, registered, missing) {
   let workspace;
   if (input.workspace !== void 0) {
@@ -33,7 +34,7 @@ async function selectInstallRecord(records, input, registered, missing) {
     if ("ok" in target && target.ok === false) throw Object.assign(failure(target.error, target.code), { params: target.params });
     workspace = target.root.projectRoot;
   } else if (input.root !== void 0) repositoryInstallRoot(input.root);
-  const matches = records.filter((record) => record.id === input.id && record.path === input.path && record.complete && !record.trashId && (workspace !== void 0 ? record.workspace !== void 0 && targetIdentity(record.workspace) === targetIdentity(workspace) : record.workspace === void 0 && (input.root === void 0 || (record.root || "dsh") === input.root)));
+  const matches = records.filter((record) => record.id === input.id && record.path === input.path && record.complete && !record.trashId && (input.batch === void 0 || (record.batch || "") === String(input.batch).trim()) && (workspace !== void 0 ? record.workspace !== void 0 && targetIdentity(record.workspace) === targetIdentity(workspace) : record.workspace === void 0 && (input.root === void 0 || (record.root || "dsh") === input.root)));
   if (matches.length !== 1) throw failure(matches.length ? "\u5B89\u88C5\u8BB0\u5F55\u4E0D\u552F\u4E00\uFF0C\u8BF7\u660E\u786E\u9009\u62E9\u5B89\u88C5\u4F4D\u7F6E" : missing);
   return matches[0];
 }
@@ -82,12 +83,12 @@ function createRepositoryUpdater({ read, write, repository, download, serialize,
     const { id, path } = input, data = sharedData ?? await read();
     const registered = registeredWorkspaces?.();
     const record = await selectInstallRecord(data.installs, input, registered, "\u6CA1\u6709\u53EF\u8FFD\u6EAF\u7684\u5B89\u88C5\u8BB0\u5F55\uFF0C\u4E0D\u80FD\u5728\u7EBF\u66F4\u65B0");
-    const target = join((await recordInstallRoot(record, registered)).path, record.name);
+    const target = join((await recordInstallRoot(record, registered)).path, record.batch || "", record.name);
     const current = fileIndex(await readSkillTree(target));
     let entries, next, commit;
     if (input.rollback === true) {
       const backup = record.backup;
-      if (!/^[a-f0-9-]{36}$/.test(backup?.key || "") || backup.record?.name !== record.name || backup.record?.id !== id || backup.record?.path !== path || (backup.record.root || "dsh") !== (record.root || "dsh") || (backup.record.workspace ?? "") !== (record.workspace ?? "") || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(backup.record?.commit || "") || !Array.isArray(backup.record?.files)) throw failure("\u6CA1\u6709\u6709\u6548\u7684\u4E0A\u4E00\u7248\u5907\u4EFD");
+      if (!/^[a-f0-9-]{36}$/.test(backup?.key || "") || backup.record?.name !== record.name || (backup.record.batch || "") !== (record.batch || "") || backup.record?.id !== id || backup.record?.path !== path || (backup.record.root || "dsh") !== (record.root || "dsh") || (backup.record.workspace ?? "") !== (record.workspace ?? "") || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(backup.record?.commit || "") || !Array.isArray(backup.record?.files)) throw failure("\u6CA1\u6709\u6709\u6548\u7684\u4E0A\u4E00\u7248\u5907\u4EFD");
       entries = await readSkillTree(join(managerHomePath(), "repository-backups", backup.key));
       next = fileIndex(entries);
       if (signature(next) !== backup.fingerprint) throw failure("\u5907\u4EFD\u5185\u5BB9\u5DF2\u53D8\u5316\uFF0C\u62D2\u7EDD\u56DE\u9000");
@@ -103,7 +104,7 @@ function createRepositoryUpdater({ read, write, repository, download, serialize,
         if (signature(fileIndex(entries)) !== signature(next)) throw failure("\u4E0B\u8F7D\u5185\u5BB9\u4E0E\u9884\u89C8\u7248\u672C\u4E0D\u540C\uFF0C\u8BF7\u91CD\u65B0\u68C0\u67E5\u66F4\u65B0");
       }
     }
-    const token = hash(JSON.stringify({ id, path, root: record.root || "dsh", workspace: record.workspace ?? null, commit, current, next, rollback: input.rollback === true }));
+    const token = hash(JSON.stringify({ id, path, root: record.root || "dsh", batch: record.batch || null, workspace: record.workspace ?? null, commit, current, next, rollback: input.rollback === true }));
     return { data, record, target, entries, next, current, token, commit, localModified: signature(current) !== signature(record.files), changes: changesBetween(current, next) };
   }
   async function replace(input, rollback = false, sharedData) {
@@ -137,7 +138,7 @@ function createRepositoryUpdater({ read, write, repository, download, serialize,
       await write(data);
     } catch (caught) {
       const error = caught;
-      const index = data.installs.findIndex((item) => item === record || item.id === record.id && item.path === record.path && item.name === record.name && item.root === record.root && item.workspace === record.workspace);
+      const index = data.installs.findIndex((item) => item === record || item.id === record.id && item.path === record.path && item.name === record.name && (item.batch || "") === (record.batch || "") && item.root === record.root && item.workspace === record.workspace);
       if (index !== -1) data.installs[index] = record;
       if (moved) {
         try {
@@ -152,7 +153,7 @@ function createRepositoryUpdater({ read, write, repository, download, serialize,
     } finally {
       if (!recoveryFailed) await fs.rm(stage, { recursive: true, force: true });
     }
-    return { name: record.name, commit: plan.commit };
+    return { name: record.name, batch: record.batch || null, commit: plan.commit };
   }
   async function sources() {
     const data = await read(), result = /* @__PURE__ */ Object.create(null);
@@ -164,7 +165,7 @@ function createRepositoryUpdater({ read, write, repository, download, serialize,
       try {
         const root = await recordInstallRoot(record, index.registered, record.workspace === void 0 ? void 0 : await index.load());
         const realRoot = await fs.realpath(root.path);
-        result[installationSourceKey(realRoot, record.name)] = { ...parsed, id: record.id, path: record.path, commit: record.commit, root: record.root || "dsh", ...record.workspace ? { workspace: record.workspace } : {} };
+        result[installationSourceKey(realRoot, recordSkillName(record))] = { ...parsed, id: record.id, path: record.path, commit: record.commit, root: record.root || "dsh", ...record.batch ? { batch: record.batch } : {}, ...record.workspace ? { workspace: record.workspace } : {} };
       } catch {
       }
     }
@@ -194,7 +195,7 @@ function createRepositoryUpdater({ read, write, repository, download, serialize,
         const id = typeof raw.id === "string" ? raw.id : "";
         const path = typeof raw.path === "string" ? raw.path : "";
         const rollback = raw.rollback === true;
-        const duplicate = JSON.stringify([id, path, raw.root ?? null, typeof raw.workspace === "string" ? raw.workspace : null, rollback]);
+        const duplicate = JSON.stringify([id, path, raw.root ?? null, raw.batch ?? null, typeof raw.workspace === "string" ? raw.workspace : null, rollback]);
         if (seen.has(duplicate)) {
           results[slot] = { id, path, rollback, ok: false, error: "\u91CD\u590D\u7684\u66F4\u65B0\u9879", code: "error.repo.duplicate" };
           continue;
@@ -202,7 +203,7 @@ function createRepositoryUpdater({ read, write, repository, download, serialize,
         seen.add(duplicate);
         try {
           const plan = await prepare({ ...raw, rollback }, false, data);
-          results[slot] = { id, path, rollback, ok: true, token: plan.token, commit: plan.commit, localModified: plan.localModified, changes: plan.changes };
+          results[slot] = { id, path, rollback, ok: true, token: plan.token, commit: plan.commit, batch: plan.record.batch || null, localModified: plan.localModified, changes: plan.changes };
         } catch (caught) {
           const error = caught;
           results[slot] = { id, path, rollback, ok: false, error: error.message, code: String(error.code || "error.repo.invalid"), params: error.params };
@@ -220,7 +221,7 @@ function createRepositoryUpdater({ read, write, repository, download, serialize,
         const id = typeof raw.id === "string" ? raw.id : "";
         const path = typeof raw.path === "string" ? raw.path : "";
         const rollback = raw.rollback === true;
-        const duplicate = JSON.stringify([id, path, raw.root ?? null, typeof raw.workspace === "string" ? raw.workspace : null, rollback]);
+        const duplicate = JSON.stringify([id, path, raw.root ?? null, raw.batch ?? null, typeof raw.workspace === "string" ? raw.workspace : null, rollback]);
         if (seen.has(duplicate)) {
           results[slot] = { id, path, rollback, ok: false, error: "\u91CD\u590D\u7684\u66F4\u65B0\u9879", code: "error.repo.duplicate" };
           continue;
@@ -228,7 +229,7 @@ function createRepositoryUpdater({ read, write, repository, download, serialize,
         seen.add(duplicate);
         try {
           const outcome = await replace({ ...raw, rollback }, rollback, data);
-          results[slot] = { id, path, rollback, ok: true, name: outcome.name, commit: outcome.commit };
+          results[slot] = { id, path, rollback, ok: true, name: outcome.name, batch: outcome.batch, commit: outcome.commit };
         } catch (caught) {
           const error = caught;
           results[slot] = { id, path, rollback, ok: false, error: error.message, code: String(error.code || "error.repo.invalid"), params: error.params };

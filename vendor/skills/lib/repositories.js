@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import { join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import { managerHomePath, resolveWorkspaceTarget, repositoryDestinations, trashRootPath, listTrash, restoreTrash as restoreSkillTrash, permanentlyDeleteTrash, parseSkillDoc, importUploadedSkill, deleteSkill, isSafeDeleteFailure, setSkillEnabled, readManagerState, state, createWorkspaceIndex } from "./core.js";
+import { managerHomePath, resolveWorkspaceTarget, repositoryDestinations, trashRootPath, listTrash, restoreTrash as restoreSkillTrash, permanentlyDeleteTrash, parseSkillDoc, importUploadedSkill, deleteSkill, isSafeDeleteFailure, setSkillEnabled, readManagerState, state, createWorkspaceIndex, checkedBatchDirectory, moveSkill as moveSkillCore, toKebab } from "./core.js";
 import { createRepositoryUpdater, fileIndex, signature, readSkillTree, repositoryInstallRoot, recordInstallRoot, selectInstallRecord } from "./repository-updates.js";
 import { parseGitUrl, fetchGitRepository, probeGitRemote } from "./repository-git.js";
 const STATE_LIMIT = 16 << 20;
@@ -16,6 +16,51 @@ function safePath(value, allowEmpty = false) {
   const parts = value.split("/");
   if (parts.length > 64 || parts.some((p) => !p || p === "." || p === ".." || /[\\:<>"|?*\x00-\x1f]/.test(p) || /[. ]$/.test(p) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(p))) throw failure("\u4ED3\u5E93\u8DEF\u5F84\u4E0D\u5B89\u5168");
   return value;
+}
+function normalizeBatch(value) {
+  return typeof value === "string" ? value.trim() : "";
+}
+function recordSkillName(record) {
+  return record.batch ? `${record.batch}/${record.name}` : record.name;
+}
+function recordSkillPath(root, record) {
+  return join(root.path, record.batch || "", record.name);
+}
+function splitSkillName(name) {
+  if (typeof name !== "string") return { name: "" };
+  const slash = name.indexOf("/");
+  if (slash <= 0 || name.indexOf("/", slash + 1) !== -1) return { name };
+  return { batch: name.slice(0, slash), name: name.slice(slash + 1) };
+}
+function catalogOwner(id) {
+  if (typeof id !== "string") return "";
+  const rest = id.slice(id.indexOf(":") + 1);
+  return rest.split("/")[0] || "";
+}
+function recordOwner(record) {
+  if (record?.source?.owner) return record.source.owner;
+  return catalogOwner(record?.id);
+}
+function assertBatchSource(batch, owner, records) {
+  if (!batch) return;
+  const expected = toKebab(owner);
+  if (!expected) throw failure("无法从技能来源确定批次名称", "error.batch.source", { batch });
+  if (batch !== expected) throw failure(`批次必须使用来源名称“${expected}”`, "error.batch.source", { batch, expected });
+  const mixed = records.find((record) => !record.trashId && (record.batch || "") === batch && recordOwner(record) && toKebab(recordOwner(record)) !== expected);
+  if (mixed) throw failure(`批次“${batch}”已经包含其他来源的技能，不能混装`, "error.batch.source", { batch, expected });
+}
+async function checkedInstallBatch(root, batch, { create = true } = {}) {
+  const name = normalizeBatch(batch);
+  if (!name) return "";
+  if (root?.key !== "dsh" || root.workspace !== void 0 || root.projectRoot !== void 0) throw failure("批次只能用于 DSH 用户技能目录", "error.batch.unsupported", { name });
+  const checked = await checkedBatchDirectory({ key: root.key, path: root.path }, name, { create });
+  if (checked.ok === false) throw failure(checked.error, checked.code, checked.params);
+  return checked.name;
+}
+function validateBatchField(value, label, root, workspace) {
+  if (value === void 0) return;
+  if (typeof value !== "string" || !value || value !== value.trim() || value.includes("/") || root !== "dsh" || workspace !== void 0) throw failure(`${label}无效`);
+  safePath(value);
 }
 function validateStoredState(input) {
   const value = input;
@@ -40,6 +85,7 @@ function validateStoredState(input) {
     safePath(record.path, true);
     safePath(record.name);
     if (record.name.includes("/")) throw failure("\u4ED3\u5E93\u5B89\u88C5\u540D\u79F0\u65E0\u6548");
+    validateBatchField(record.batch, "\u4ED3\u5E93\u5B89\u88C5\u6279\u6B21", record.root, record.workspace);
     for (const entry of record.files) {
       if (!entry || !/^[a-f0-9]{64}$/.test(entry.hash)) throw failure("\u4ED3\u5E93\u5B89\u88C5\u6458\u8981\u65E0\u6548");
       safePath(entry.path);
@@ -55,6 +101,7 @@ function validateStoredState(input) {
         if (typeof item.name !== "string" || !item.name.trim() || item.name.length > 128) throw failure("\u76EE\u5F55\u5B89\u88C5\u6280\u80FD\u540D\u79F0\u65E0\u6548");
         safePath(item.name);
         if (item.name.includes("/")) throw failure("\u76EE\u5F55\u5B89\u88C5\u6280\u80FD\u540D\u79F0\u65E0\u6548");
+        validateBatchField(item.batch, "\u76EE\u5F55\u5B89\u88C5\u6279\u6B21", item.root, item.workspace);
         if (item.root !== void 0) repositoryInstallRoot(item.root);
         if (item.workspace !== void 0 && (item.root !== "dsh" || typeof item.workspace !== "string" || !item.workspace || item.workspace.length > 1024)) throw failure("\u76EE\u5F55\u5B89\u88C5\u5DE5\u4F5C\u533A\u65E0\u6548");
         if (item.trashId !== void 0 && (typeof item.trashId !== "string" || !/^\d+-[a-f0-9-]{36}$/.test(item.trashId))) throw failure("\u76EE\u5F55\u56DE\u6536\u8BB0\u5F55\u65E0\u6548");
@@ -315,7 +362,7 @@ function createRepositoryManager({
     try {
       safePath(record.name);
       const rootPath = (await recordInstallRoot(record, registered, indexed)).path;
-      return signature(fileIndex(await readSkillTree(join(rootPath, record.name)))) === fingerprint;
+      return signature(fileIndex(await readSkillTree(recordSkillPath({ path: rootPath }, record)))) === fingerprint;
     } catch {
       return false;
     }
@@ -360,7 +407,7 @@ function createRepositoryManager({
       const directory = await fs.lstat(receipt), file2 = await fs.lstat(join(receipt, "metadata.json"));
       if (!directory.isDirectory() || directory.isSymbolicLink() || !file2.isFile() || file2.isSymbolicLink() || file2.size > 32 << 10) return false;
       const metadata = JSON.parse(await fs.readFile(join(receipt, "metadata.json"), "utf8"));
-      return metadata.id === record.trashId && metadata.name === record.name && (record.workspace ? metadata.root?.scope === "project" && metadata.root.projectRoot === record.workspace : metadata.root?.scope === "user" && metadata.root.key === (record.root || "dsh")) && ("path" in record ? metadata.repository?.id === record.id && metadata.repository.path === record.path : Array.isArray(metadata.catalog) && metadata.catalog.includes(record.id)) && metadata.entries?.length === 1 && metadata.entries[0] === record.name;
+      return metadata.id === record.trashId && metadata.name === recordSkillName(record) && (record.workspace ? metadata.root?.scope === "project" && metadata.root.projectRoot === record.workspace : metadata.root?.scope === "user" && metadata.root.key === (record.root || "dsh")) && ("path" in record ? metadata.repository?.id === record.id && metadata.repository.path === record.path : Array.isArray(metadata.catalog) && metadata.catalog.includes(record.id)) && metadata.entries?.length === 1 && metadata.entries[0] === recordSkillName(record);
     } catch {
       return false;
     }
@@ -375,7 +422,7 @@ function createRepositoryManager({
     const registered = requestIndex().registered;
     for (const record of data.installs.filter((item) => item.trashId && item.uninstallFingerprint && !item.restoreFingerprint)) {
       const id = record.trashId;
-      const occupied = data.installs.some((other) => other !== record && !other.trashId && (other.root || "dsh") === (record.root || "dsh") && (other.workspace ?? null) === (record.workspace ?? null) && other.name.toLowerCase() === record.name.toLowerCase());
+      const occupied = data.installs.some((other) => other !== record && !other.trashId && (other.root || "dsh") === (record.root || "dsh") && (other.workspace ?? null) === (record.workspace ?? null) && (other.batch || "") === (record.batch || "") && other.name.toLowerCase() === record.name.toLowerCase());
       if (!occupied && await absentTrashPath(join(trashRootPath(), id)) && await absentTrashPath(join(trashRootPath(), `.stage-${id}`)) && await matches(record, record.uninstallFingerprint, registered, await indexedFor(record))) {
         delete record.trashId;
         delete record.uninstallFingerprint;
@@ -405,7 +452,7 @@ function createRepositoryManager({
         if (await catalogMatches(record, signature(record.files))) {
           try {
             const root = await recordInstallRoot(record, registered, await indexedFor(record));
-            await enableCatalog(root, record.name, true);
+            await enableCatalog(root, recordSkillName(record), true);
             record.complete = true;
             recovered = true;
             recoveredCatalogIds.push(record.id);
@@ -442,7 +489,7 @@ function createRepositoryManager({
     const registered = requestIndex().registered;
     for (const record of data.installs.filter((record2) => record2.complete && !record2.trashId)) {
       try {
-        const files = fileIndex(await readSkillTree(join((await recordInstallRoot(record, registered, await indexedFor(record))).path, record.name)));
+        const files = fileIndex(await readSkillTree(recordSkillPath({ path: (await recordInstallRoot(record, registered, await indexedFor(record))).path }, record)));
         present.add(record);
         matched.set(record, signature(files) === signature(record.files));
       } catch {
@@ -453,10 +500,10 @@ function createRepositoryManager({
     for (const record of catalogRecords(data).filter((record2) => record2.root && record2.complete !== false && !record2.trashId)) {
       try {
         const root = await recordInstallRoot(record, registered, await indexedFor(record));
-        const files = await readSkillTree(join(root.path, record.name));
+        const files = await readSkillTree(recordSkillPath(root, record));
         if (files["SKILL.md"]) {
           if (!activeCatalogIds.includes(record.id)) activeCatalogIds.push(record.id);
-          catalogCopies2.push({ id: record.id, name: record.name, installedRoot: record.root || "dsh", ...record.workspace !== void 0 ? { installedWorkspace: record.workspace } : {}, canUninstall: true });
+          catalogCopies2.push({ id: record.id, name: recordSkillName(record), batch: record.batch || null, installedRoot: record.root || "dsh", ...record.workspace !== void 0 ? { installedWorkspace: record.workspace } : {}, canUninstall: true });
         }
       } catch {
       }
@@ -476,6 +523,7 @@ function createRepositoryManager({
           const updateAvailable = !!skill.files && signature(record.files) !== signature(skill.files);
           return [{
             installedRoot: record.root || "dsh",
+            batch: record.batch || null,
             ...record.workspace !== void 0 ? { installedWorkspace: record.workspace } : {},
             tracked,
             updateAvailable,
@@ -505,16 +553,21 @@ function createRepositoryManager({
   const locationKey = (record) => JSON.stringify([
     record.root,
     record.workspace === void 0 ? null : process.platform === "win32" ? resolve(record.workspace).toLowerCase() : resolve(record.workspace),
+    record.batch || null,
     record.name
   ]);
   async function catalogLocation(input = {}) {
     if (input.workspace !== void 0) {
       if (input.root !== void 0 && input.root !== "dsh") throw failure("\u5DE5\u4F5C\u533A\u53EA\u80FD\u5B89\u88C5\u5230\u9879\u76EE DSH skills");
+      if (normalizeBatch(input.batch)) throw failure("\u6279\u6B21\u53EA\u80FD\u7528\u4E8E DSH \u7528\u6237\u6280\u80FD\u76EE\u5F55", "error.batch.unsupported");
       const target = await resolveWorkspaceTarget(input.workspace, requestIndex().registered);
       if ("ok" in target && target.ok === false) throw failure(target.error, target.code, target.params);
       return { root: "dsh", workspace: target.root.projectRoot };
     }
-    return { root: repositoryInstallRoot(input.root).key };
+    const root = repositoryInstallRoot(input.root);
+    const batch = normalizeBatch(input.batch);
+    if (batch && root.key !== "dsh") throw failure("\u6279\u6B21\u53EA\u80FD\u7528\u4E8E DSH \u7528\u6237\u6280\u80FD\u76EE\u5F55", "error.batch.unsupported", { name: batch });
+    return { root: root.key, ...batch ? { batch } : {} };
   }
   async function enableCatalog(root, name, respectDisabled = false) {
     try {
@@ -532,13 +585,14 @@ function createRepositoryManager({
   async function catalogMatches(record, fingerprint) {
     try {
       const root = await recordInstallRoot(record, requestIndex().registered, await indexedFor(record));
-      return signature(fileIndex(await readSkillTree(join(root.path, record.name)))) === fingerprint;
+      return signature(fileIndex(await readSkillTree(recordSkillPath(root, record)))) === fingerprint;
     } catch {
       return false;
     }
   }
   function catalogCopies(data, root, name) {
-    const target = { root: root.scope === "project" ? "dsh" : root.key, workspace: root.projectRoot, name };
+    const split = splitSkillName(name);
+    const target = { root: root.scope === "project" ? "dsh" : root.key, workspace: root.projectRoot, ...split.batch ? { batch: split.batch } : {}, name: split.name };
     return catalogRecords(data).filter((record) => record.root && !record.trashId && locationKey(record) === locationKey(target));
   }
   async function restoreCatalogTrash(id, options) {
@@ -547,8 +601,8 @@ function createRepositoryManager({
     const records = catalogRecords(data).filter((record) => record.trashId === id && metadata?.catalog?.includes(record.id));
     if (!records.length) return restoreSkillTrash(id, log, options);
     for (const record of records) {
-      if (metadata.name !== record.name || (record.workspace ? metadata.root?.projectRoot !== record.workspace || metadata.root.scope !== "project" : metadata.root?.scope !== "user" || metadata.root.key !== record.root)) throw failure("\u56DE\u6536\u7AD9\u6765\u6E90\u4E0E\u76EE\u5F55\u8EAB\u4EFD\u4E0D\u4E00\u81F4");
-      record.restoreFingerprint = signature(fileIndex(await readSkillTree(join(trashRootPath(), id, record.name))));
+      if (metadata.name !== recordSkillName(record) || (record.workspace ? metadata.root?.projectRoot !== record.workspace || metadata.root.scope !== "project" : metadata.root?.scope !== "user" || metadata.root.key !== record.root)) throw failure("\u56DE\u6536\u7AD9\u6765\u6E90\u4E0E\u76EE\u5F55\u8EAB\u4EFD\u4E0D\u4E00\u81F4");
+      record.restoreFingerprint = signature(fileIndex(await readSkillTree(join(trashRootPath(), id, recordSkillName(record)))));
     }
     await write(data);
     const result = await restoreSkillTrash(id, log, { ...options, repositoryRestore: true });
@@ -575,6 +629,10 @@ function createRepositoryManager({
       const location = await catalogLocation(target);
       const root = await recordInstallRoot(location, requestIndex().registered, await indexedFor(location));
       const data = await read();
+      assertBatchSource(normalizeBatch(location.batch), catalogOwner(id), [...data.installs, ...catalogRecords(data)]);
+      const batch = await checkedInstallBatch(root, location.batch, { create: true });
+      if (batch) location.batch = batch;
+      else delete location.batch;
       const previousCatalog = data.catalogInstalls;
       let intent;
       let reusedLegacy = false;
@@ -582,6 +640,7 @@ function createRepositoryManager({
       const imported = await importUploadedSkill(pack, log, {
         conflict: "skip",
         root,
+        ...batch ? { batch } : {},
         beforeImport: async (pending, conflicts, failed) => {
           const legacy = (data.catalogInstalls || []).some((record) => typeof record === "string" ? record === id : record.id === id && !record.root);
           const candidate = pending.length === 1 && !conflicts.length ? pending[0] : !pending.length && conflicts.length === 1 && legacy ? { ...conflicts[0], isDir: conflicts[0].isDir } : void 0;
@@ -589,7 +648,7 @@ function createRepositoryManager({
           const files = fileIndex(await readSkillTree(candidate.source));
           if (!files.some((file2) => file2.path === "SKILL.md")) throw failure("\u76EE\u5F55\u5B89\u88C5\u5305\u7F3A\u5C11 SKILL.md", "error.catalog.response");
           if (conflicts.length) {
-            const local = fileIndex(await readSkillTree(join(root.path, candidate.name)));
+            const local = fileIndex(await readSkillTree(recordSkillPath(root, { batch, name: candidate.name })));
             if (signature(local) !== signature(files)) throw failure("\u65E7\u5B89\u88C5\u5185\u5BB9\u4E0E\u76EE\u5F55\u5305\u4E0D\u4E00\u81F4\uFF0C\u4E0D\u4F1A\u8986\u76D6\u6216\u731C\u6D4B\u8EAB\u4EFD", "error.repo.conflict");
             reusedLegacy = true;
           }
@@ -616,14 +675,14 @@ function createRepositoryManager({
         }
         throw Object.assign(failure(imported.error || "\u540C\u540D\u6280\u80FD\u5DF2\u5B58\u5728\uFF0C\u4E0D\u4F1A\u8986\u76D6\u672C\u5730\u6587\u4EF6", imported.code || "error.repo.conflict", imported.params), { statusCode: imported.code === "error.repo.installState" ? 500 : imported.code === "error.repo.capacity" ? 413 : 409 });
       }
-      await enableCatalog(root, intent.name);
+      await enableCatalog(root, recordSkillName(intent));
       intent.complete = true;
       try {
         await write(data);
       } catch {
         throw Object.assign(failure("\u6280\u80FD\u6587\u4EF6\u5DF2\u5B89\u88C5\u4F46\u8EAB\u4EFD\u672A\u786E\u8BA4\uFF1B\u6062\u590D\u78C1\u76D8\u5199\u5165\u540E\u91CD\u65B0\u6253\u5F00\u53D1\u73B0\u9875", "error.repo.installState"), { statusCode: 500 });
       }
-      return { name: intent.name, root: root.path };
+      return { name: intent.name, batch: intent.batch || null, root: root.path };
     }),
     list: () => serialize(list),
     trashSkill: (root, name) => serialize(async () => {
@@ -823,8 +882,8 @@ function createRepositoryManager({
       const data = await read();
       const record = data.installs.find((item) => item.trashId === id && item.id === metadata.repository.id && item.path === metadata.repository.path);
       if (!record) return restoreSkillTrash(id, log, options);
-      if (metadata.name !== record.name || (record.workspace ? metadata.root?.scope !== "project" || metadata.root.projectRoot !== record.workspace : metadata.root?.scope !== "user" || metadata.root.key !== (record.root || "dsh")) || metadata.entries.length !== 1 || metadata.entries[0] !== record.name) throw failure("\u56DE\u6536\u7AD9\u6765\u6E90\u4E0E\u5B89\u88C5\u8BB0\u5F55\u4E0D\u4E00\u81F4");
-      record.restoreFingerprint = signature(fileIndex(await readSkillTree(join(trashRootPath(), id, record.name))));
+      if (metadata.name !== recordSkillName(record) || (record.workspace ? metadata.root?.scope !== "project" || metadata.root.projectRoot !== record.workspace : metadata.root?.scope !== "user" || metadata.root.key !== (record.root || "dsh")) || metadata.entries.length !== 1 || metadata.entries[0] !== recordSkillName(record)) throw failure("\u56DE\u6536\u7AD9\u6765\u6E90\u4E0E\u5B89\u88C5\u8BB0\u5F55\u4E0D\u4E00\u81F4");
+      record.restoreFingerprint = signature(fileIndex(await readSkillTree(join(trashRootPath(), id, recordSkillName(record)))));
       const catalog = catalogRecords(data).filter((item) => item.trashId === id && metadata.catalog?.includes(item.id));
       for (const item of catalog) item.restoreFingerprint = record.restoreFingerprint;
       await write(data);
@@ -856,16 +915,17 @@ function createRepositoryManager({
       const index = requestIndex();
       const record = await selectInstallRecord(data.installs, input, index.registered, "\u6CA1\u6709\u53EF\u8FFD\u6EAF\u7684\u5B89\u88C5\u8BB0\u5F55\uFF0C\u4E0D\u80FD\u5378\u8F7D");
       const root = await recordInstallRoot(record, index.registered, await indexedFor(record));
-      const fingerprint = signature(fileIndex(await readSkillTree(join(root.path, record.name))));
+      const skillName = recordSkillName(record);
+      const fingerprint = signature(fileIndex(await readSkillTree(recordSkillPath(root, record))));
       const trashId = `${Date.now()}-${randomUUID()}`;
       record.trashId = trashId;
       record.uninstallFingerprint = fingerprint;
-      const catalog = catalogCopies(data, root, record.name);
+      const catalog = catalogCopies(data, root, skillName);
       for (const item of catalog) item.trashId = trashId;
       await write(data);
       try {
         await recordInstallRoot(record, index.registered, await indexedFor(record));
-        const result = await deleteSkill(root, record.name, log, { repositoryEntryOnly: true, repositoryTrash: { id: trashId, repository: { id, path } }, ...catalog.length ? { catalogTrash: { id: trashId, ids: catalog.map((item) => item.id) } } : {} });
+        const result = await deleteSkill(root, skillName, log, { repositoryEntryOnly: true, repositoryTrash: { id: trashId, repository: { id, path } }, ...catalog.length ? { catalogTrash: { id: trashId, ids: catalog.map((item) => item.id) } } : {} });
         if ("ok" in result && result.ok === false) throw failure(result.error, typeof result.code === "string" ? result.code : "error.repo.invalid", result.params);
         return result;
       } catch (error) {
@@ -891,11 +951,29 @@ function createRepositoryManager({
         root = target.root;
         workspaceRoot = root.projectRoot;
       } else root = await recordInstallRoot({ root: input.root });
+      const batch = await checkedInstallBatch(root, input.batch, { create: true });
       const data = await read();
+      if (batch) {
+        const owners = /* @__PURE__ */ new Set();
+        for (const raw of rawItems) {
+          const id = typeof raw?.id === "string" ? raw.id : "";
+          try {
+            const owner = repository(data, id).owner;
+            if (owner) owners.add(toKebab(owner));
+          } catch {
+          }
+        }
+        if (owners.size > 1) throw failure("\u540C\u4E00\u6279\u6B21\u53EA\u80FD\u5B89\u88C5\u540C\u4E00\u6765\u6E90\u7684\u6280\u80FD", "error.batch.source", { batch });
+        const owner = [...owners][0];
+        if (owner) assertBatchSource(batch, owner, [...data.installs, ...catalogRecords(data)]);
+      }
       const sameTarget = (await state({ projectCwds: workspaceRoot ? [workspaceRoot] : [] })).roots.filter((item) => workspaceRoot ? item.projectRoot === workspaceRoot && item.kind === "project-dsh" : item.scope !== "project");
       const taken = /* @__PURE__ */ new Set();
       for (const item of sameTarget) for (const entry of item.skills || []) {
-        taken.add(entry.name.toLowerCase());
+        const entryName = entry.name.toLowerCase();
+        const leaf = batch ? entryName.startsWith(batch.toLowerCase() + "/") ? entryName.slice(batch.length + 1) : void 0 : entryName;
+        if (leaf === void 0) continue;
+        taken.add(leaf);
         if (entry.declaredName) taken.add(entry.declaredName.toLowerCase());
       }
       const results = new Array(rawItems.length);
@@ -915,10 +993,11 @@ function createRepositoryManager({
           const skill = repo.skills.find((s) => s.path === path);
           if (!skill || !skill.valid) throw failure("\u6280\u80FD\u4E0D\u5B58\u5728\u6216\u683C\u5F0F\u65E0\u6548");
           const lowered = skill.name.toLowerCase();
-          if (taken.has(lowered)) throw failure("\u540C\u540D\u6280\u80FD\u5DF2\u5B58\u5728\uFF0C\u4E0D\u4F1A\u8986\u76D6\u672C\u5730\u6587\u4EF6", "error.repo.conflict");
+          const target = { batch, name: skill.name };
+          if (taken.has(lowered) || await fs.stat(recordSkillPath(root, target)).then(() => true, () => false)) throw failure("\u540C\u540D\u6280\u80FD\u5DF2\u5B58\u5728\uFF0C\u4E0D\u4F1A\u8986\u76D6\u672C\u5730\u6587\u4EF6", "error.repo.conflict");
           const entries = await preparedEntries(repo, skill, path);
-          const record = { id, path, root: workspaceRoot ? "dsh" : root.key, ...workspaceRoot ? { workspace: workspaceRoot } : {}, source: { owner: repo.owner, name: repo.name, ref: repo.ref, subdirectory: repo.subdirectory, ...repo.url ? { url: repo.url } : {} }, name: skill.name, commit: repo.commit, complete: false, files: entries.map((e) => ({ path: e.path, hash: hash(Buffer.from(e.data, "base64")) })) };
-          data.installs = data.installs.filter((i) => i.trashId || !(i.name === skill.name && (i.workspace ?? null) === (workspaceRoot ?? null) && (i.root || "dsh") === (workspaceRoot ? "dsh" : root.key)));
+          const record = { id, path, root: workspaceRoot ? "dsh" : root.key, ...workspaceRoot ? { workspace: workspaceRoot } : {}, ...batch ? { batch } : {}, source: { owner: repo.owner, name: repo.name, ref: repo.ref, subdirectory: repo.subdirectory, ...repo.url ? { url: repo.url } : {} }, name: skill.name, commit: repo.commit, complete: false, files: entries.map((e) => ({ path: e.path, hash: hash(Buffer.from(e.data, "base64")) })) };
+          data.installs = data.installs.filter((i) => i.trashId || !(i.name === skill.name && (i.batch || null) === (batch || null) && (i.workspace ?? null) === (workspaceRoot ?? null) && (i.root || "dsh") === (workspaceRoot ? "dsh" : root.key)));
           data.installs.push(record);
           prepared.push({ slot, id, path, name: skill.name, record, entries });
           taken.add(lowered);
@@ -932,13 +1011,13 @@ function createRepositoryManager({
       for (const item of prepared) {
         let copied = false;
         try {
-          const result = await importUploadedSkill({ name: item.name, entries: item.entries }, log, { conflict: "skip", root });
+          const result = await importUploadedSkill({ name: item.name, entries: item.entries }, log, { conflict: "skip", root, ...batch ? { batch } : {} });
           if (result.ok === false || !result.imported?.length) throw failure(result.error || "\u6280\u80FD\u5B89\u88C5\u5931\u8D25\u6216\u9047\u5230\u540C\u540D\u51B2\u7A81", typeof result.code === "string" ? result.code : "error.repo.conflict", result.params);
           copied = true;
-          const enabled = await setSkillEnabled(root, item.name, true, log);
+          const enabled = await setSkillEnabled(root, recordSkillName(item.record), true, log);
           if (enabled && typeof enabled === "object" && "ok" in enabled && enabled.ok === false) throw failure(enabled.error || "\u6280\u80FD\u542F\u7528\u72B6\u6001\u65E0\u6CD5\u5199\u5165", typeof enabled.code === "string" ? enabled.code : "error.repo.enableState", enabled.params);
           item.record.complete = true;
-          results[item.slot] = { id: item.id, path: item.path, name: item.name, ok: true };
+          results[item.slot] = { id: item.id, path: item.path, name: item.name, batch: batch || null, ok: true };
         } catch (caught) {
           const error = caught;
           data.installs = data.installs.filter((record) => record !== item.record);
@@ -947,8 +1026,8 @@ function createRepositoryManager({
           } catch {
             throw failure("\u5B89\u88C5\u672A\u5B8C\u6210\u4E14\u6765\u6E90\u8BB0\u5F55\u65E0\u6CD5\u64A4\u9500\uFF0C\u8BF7\u6062\u590D\u78C1\u76D8\u5199\u5165\u540E\u68C0\u67E5\u6280\u80FD\u76EE\u5F55", "error.repo.installState");
           }
-          if (copied) await fs.rm(join(root.path, item.name), { recursive: true, force: true }).catch(() => void 0);
-          results[item.slot] = { id: item.id, path: item.path, name: item.name, ok: false, error: error.message, code: String(error.code || "error.repo.invalid"), params: error.params };
+          if (copied) await fs.rm(recordSkillPath(root, item.record), { recursive: true, force: true }).catch(() => void 0);
+          results[item.slot] = { id: item.id, path: item.path, name: item.name, batch: batch || null, ok: false, error: error.message, code: String(error.code || "error.repo.invalid"), params: error.params };
         }
       }
       if (prepared.length) {
@@ -976,23 +1055,23 @@ function createRepositoryManager({
         const entryPath = typeof raw?.path === "string" ? raw.path : "";
         let rootKey;
         let workspaceKey;
-        const duplicate = JSON.stringify([id, entryPath, raw?.root ?? null, typeof raw?.workspace === "string" ? raw.workspace : null]);
+        const duplicate = JSON.stringify([id, entryPath, raw?.root ?? null, typeof raw?.workspace === "string" ? raw.workspace : null, raw?.batch ?? null]);
         if (seen.has(duplicate)) {
           results[slot] = { id, path: entryPath, ok: false, error: "\u91CD\u590D\u7684\u5378\u8F7D\u9879", code: "error.repo.duplicate" };
           continue;
         }
         seen.add(duplicate);
         try {
-          const request = { id, path: entryPath, ...raw?.root !== void 0 ? { root: raw.root } : {}, ...typeof raw?.workspace === "string" ? { workspace: raw.workspace } : {} };
+          const request = { id, path: entryPath, ...raw?.root !== void 0 ? { root: raw.root } : {}, ...typeof raw?.workspace === "string" ? { workspace: raw.workspace } : {}, ...typeof raw?.batch === "string" ? { batch: raw.batch } : {} };
           const record = await selectInstallRecord(data.installs, request, index.registered, "\u6CA1\u6709\u53EF\u8FFD\u6EAF\u7684\u5B89\u88C5\u8BB0\u5F55\uFF0C\u4E0D\u80FD\u5378\u8F7D");
           if (selected.has(record)) throw failure("\u91CD\u590D\u7684\u5378\u8F7D\u9879", "error.repo.duplicate");
           selected.add(record);
           rootKey = record.root || "dsh";
           workspaceKey = record.workspace;
           const root = await recordInstallRoot(record, index.registered, await indexedFor(record));
-          const fingerprint = signature(fileIndex(await readSkillTree(join(root.path, record.name))));
+          const fingerprint = signature(fileIndex(await readSkillTree(recordSkillPath(root, record))));
           const trashId = `${Date.now()}-${randomUUID()}`;
-          const catalog = catalogCopies(data, root, record.name);
+          const catalog = catalogCopies(data, root, recordSkillName(record));
           prepared.push({ slot, id, path: entryPath, record, root, fingerprint, trashId, catalog });
         } catch (caught) {
           const error = caught;
@@ -1013,9 +1092,9 @@ function createRepositoryManager({
             throw error;
           }
           await recordInstallRoot(item.record, index.registered, await indexedFor(item.record));
-          const result = await deleteSkill(item.root, item.record.name, log, { repositoryEntryOnly: true, repositoryTrash: { id: item.trashId, repository: { id: item.id, path: item.path } }, ...item.catalog.length ? { catalogTrash: { id: item.trashId, ids: item.catalog.map((entry) => entry.id) } } : {} });
+          const result = await deleteSkill(item.root, recordSkillName(item.record), log, { repositoryEntryOnly: true, repositoryTrash: { id: item.trashId, repository: { id: item.id, path: item.path } }, ...item.catalog.length ? { catalogTrash: { id: item.trashId, ids: item.catalog.map((entry) => entry.id) } } : {} });
           if ("ok" in result && result.ok === false) throw result;
-          results[item.slot] = { id: item.id, path: item.path, root: item.record.root || "dsh", ...item.record.workspace ? { workspace: item.record.workspace } : {}, ok: true };
+          results[item.slot] = { id: item.id, path: item.path, root: item.record.root || "dsh", ...item.record.workspace ? { workspace: item.record.workspace } : {}, batch: item.record.batch || null, ok: true };
         } catch (caught) {
           const error = caught;
           if (item.record.trashId && await deleteRolledBack(caught, item.record.trashId, item.record, item.fingerprint, await indexedFor(item.record))) {
@@ -1029,7 +1108,7 @@ function createRepositoryManager({
       }
       return { results };
     }),
-    install: ({ id, path, root: requestedRoot, workspace }, registered) => serialize(async () => {
+    install: ({ id, path, root: requestedRoot, workspace, batch: requestedBatch }, registered) => serialize(async () => {
       let root, workspaceRoot;
       if (workspace !== void 0) {
         if (requestedRoot !== void 0 && requestedRoot !== "dsh") throw failure("\u5DE5\u4F5C\u533A\u53EA\u80FD\u5B89\u88C5\u5230\u9879\u76EE DSH skills");
@@ -1039,23 +1118,29 @@ function createRepositoryManager({
         workspaceRoot = root.projectRoot;
       } else root = await recordInstallRoot({ root: requestedRoot });
       const data = await read(), repo = repository(data, id);
+      assertBatchSource(normalizeBatch(requestedBatch), repo.owner, [...data.installs, ...catalogRecords(data)]);
+      const batch = await checkedInstallBatch(root, requestedBatch, { create: true });
       const skill = repo.skills.find((s) => s.path === path);
       if (!skill || !skill.valid) throw failure("\u6280\u80FD\u4E0D\u5B58\u5728\u6216\u683C\u5F0F\u65E0\u6548");
       const lowered = skill.name.toLowerCase();
-      const sameTarget = (await state({ projectCwds: workspaceRoot ? [workspaceRoot] : [] })).roots.filter((item) => workspaceRoot ? item.projectRoot === workspaceRoot && item.kind === "project-dsh" : item.scope !== "project");
-      if (sameTarget.some((item) => (item.skills || []).some((entry) => entry.name.toLowerCase() === lowered || entry.declaredName?.toLowerCase() === lowered))) throw failure("\u540C\u540D\u6280\u80FD\u5DF2\u5B58\u5728\uFF0C\u4E0D\u4F1A\u8986\u76D6\u672C\u5730\u6587\u4EF6", "error.repo.conflict");
+      if (batch) {
+        if (await fs.stat(recordSkillPath(root, { batch, name: skill.name })).then(() => true, () => false)) throw failure("\u540C\u540D\u6280\u80FD\u5DF2\u5B58\u5728\uFF0C\u4E0D\u4F1A\u8986\u76D6\u672C\u5730\u6587\u4EF6", "error.repo.conflict");
+      } else {
+        const sameTarget = (await state({ projectCwds: workspaceRoot ? [workspaceRoot] : [] })).roots.filter((item) => workspaceRoot ? item.projectRoot === workspaceRoot && item.kind === "project-dsh" : item.scope !== "project");
+        if (sameTarget.some((item) => (item.skills || []).some((entry) => entry.name.toLowerCase() === lowered || entry.declaredName?.toLowerCase() === lowered))) throw failure("\u540C\u540D\u6280\u80FD\u5DF2\u5B58\u5728\uFF0C\u4E0D\u4F1A\u8986\u76D6\u672C\u5730\u6587\u4EF6", "error.repo.conflict");
+      }
       const entries = await preparedEntries(repo, skill, path);
-      data.installs = data.installs.filter((i) => i.trashId || !(i.name === skill.name && (i.workspace ?? null) === (workspaceRoot ?? null) && (i.root || "dsh") === (workspaceRoot ? "dsh" : root.key)));
-      const record = { id, path, root: workspaceRoot ? "dsh" : root.key, ...workspaceRoot ? { workspace: workspaceRoot } : {}, source: { owner: repo.owner, name: repo.name, ref: repo.ref, subdirectory: repo.subdirectory, ...repo.url ? { url: repo.url } : {} }, name: skill.name, commit: repo.commit, complete: false, files: entries.map((e) => ({ path: e.path, hash: hash(Buffer.from(e.data, "base64")) })) };
+      data.installs = data.installs.filter((i) => i.trashId || !(i.name === skill.name && (i.batch || null) === (batch || null) && (i.workspace ?? null) === (workspaceRoot ?? null) && (i.root || "dsh") === (workspaceRoot ? "dsh" : root.key)));
+      const record = { id, path, root: workspaceRoot ? "dsh" : root.key, ...workspaceRoot ? { workspace: workspaceRoot } : {}, ...batch ? { batch } : {}, source: { owner: repo.owner, name: repo.name, ref: repo.ref, subdirectory: repo.subdirectory, ...repo.url ? { url: repo.url } : {} }, name: skill.name, commit: repo.commit, complete: false, files: entries.map((e) => ({ path: e.path, hash: hash(Buffer.from(e.data, "base64")) })) };
       data.installs.push(record);
       await write(data);
       let copied = false;
       try {
         await recordInstallRoot({ root: requestedRoot, workspace: workspaceRoot }, registered);
-        const result = await importUploadedSkill({ name: skill.name, entries }, log, { conflict: "skip", root });
+        const result = await importUploadedSkill({ name: skill.name, entries }, log, { conflict: "skip", root, ...batch ? { batch } : {} });
         if (result.ok === false || !result.imported?.length) throw failure(result.error || "\u6280\u80FD\u5B89\u88C5\u5931\u8D25\u6216\u9047\u5230\u540C\u540D\u51B2\u7A81", typeof result.code === "string" ? result.code : "error.repo.conflict", result.params);
         copied = true;
-        const enabled = await setSkillEnabled(root, skill.name, true, log);
+        const enabled = await setSkillEnabled(root, recordSkillName(record), true, log);
         if (enabled && typeof enabled === "object" && "ok" in enabled && enabled.ok === false) throw failure(enabled.error || "\u6280\u80FD\u542F\u7528\u72B6\u6001\u65E0\u6CD5\u5199\u5165", typeof enabled.code === "string" ? enabled.code : "error.repo.enableState", enabled.params);
       } catch (caught) {
         const error = caught;
@@ -1065,7 +1150,7 @@ function createRepositoryManager({
         } catch {
           throw failure("\u5B89\u88C5\u672A\u5B8C\u6210\u4E14\u6765\u6E90\u8BB0\u5F55\u65E0\u6CD5\u64A4\u9500\uFF0C\u8BF7\u6062\u590D\u78C1\u76D8\u5199\u5165\u540E\u68C0\u67E5\u6280\u80FD\u76EE\u5F55", "error.repo.installState");
         }
-        if (copied) await fs.rm(join(root.path, skill.name), { recursive: true, force: true }).catch(() => void 0);
+        if (copied) await fs.rm(recordSkillPath(root, record), { recursive: true, force: true }).catch(() => void 0);
         throw error;
       }
       record.complete = true;
@@ -1074,7 +1159,39 @@ function createRepositoryManager({
       } catch {
         throw failure("\u6280\u80FD\u6587\u4EF6\u5DF2\u5B89\u88C5\u4F46\u6765\u6E90\u72B6\u6001\u672A\u786E\u8BA4\uFF0C\u8BF7\u6062\u590D\u78C1\u76D8\u5199\u5165\u540E\u91CD\u65B0\u6253\u5F00\u4ED3\u5E93\u9875", "error.repo.installState");
       }
-      return { name: skill.name, commit: repo.commit, root: root.path };
+      return { name: skill.name, commit: repo.commit, batch: batch || null, root: root.path };
+    }),
+    // 移动技能时同步来源记录；批次 = 来源，来源不同不得混装。
+    moveSkill: (rootName, name, destinationBatch, registered) => serialize(async () => {
+      const sourceName = String(name || "").trim();
+      const source = splitSkillName(sourceName);
+      const batch = normalizeBatch(destinationBatch);
+      const data = await read();
+      const oldLocation = { root: "dsh", ...source.batch ? { batch: source.batch } : {}, name: source.name };
+      const sourceRecords = [...data.installs, ...catalogRecords(data)].filter((record) => record.root && !record.trashId && !record.workspace && (record.root || "dsh") === "dsh" && locationKey(record) === locationKey(oldLocation));
+      if (batch) {
+        const owners = [...new Set(sourceRecords.map(recordOwner).filter(Boolean))];
+        if (owners.length > 1) throw failure("\u5F85\u79FB\u52A8\u6280\u80FD\u5BF9\u5E94\u591A\u4E2A\u6765\u6E90\uFF0C\u65E0\u6CD5\u786E\u8BA4\u76EE\u6807\u6279\u6B21\u6765\u6E90", "error.batch.source");
+        if (owners.length === 1) assertBatchSource(batch, owners[0], [...data.installs, ...catalogRecords(data)]);
+        else {
+          const existingOwners = new Set([...data.installs, ...catalogRecords(data)].filter((record) => !record.trashId && (record.batch || "") === batch).map(recordOwner).filter(Boolean));
+          if (existingOwners.size) throw failure("\u76EE\u6807\u6279\u6B21\u5C5E\u4E8E\u5176\u4ED6\u6765\u6E90\uFF0C\u4E0D\u80FD\u79FB\u5165\u672A\u8BB0\u5F55\u6765\u6E90\u7684\u6280\u80FD", "error.batch.source", { batch });
+        }
+      }
+      await recordInstallRoot({ root: rootName || "dsh" }, registered ?? requestIndex().registered);
+      const result = await moveSkillCore(rootName || "dsh", sourceName, destinationBatch, log);
+      if (!result || result.ok === false || result.unchanged) return result;
+      for (const record of sourceRecords) {
+        if (result.batch) record.batch = result.batch;
+        else delete record.batch;
+      }
+      try {
+        await write(data);
+      } catch {
+        const rollback = await moveSkillCore(rootName || "dsh", result.destination, source.batch || "", log).catch((error) => ({ ok: false, error: error.message }));
+        throw failure(rollback.ok === false ? `\u6280\u80FD\u5DF2\u79FB\u52A8\u4F46\u6765\u6E90\u8BB0\u5F55\u5199\u5165\u5931\u8D25\uFF0C\u4E14\u56DE\u6EDA\u672A\u5B8C\u6210\uFF1A${rollback.error || ""}` : "\u6280\u80FD\u5DF2\u79FB\u52A8\u4F46\u6765\u6E90\u8BB0\u5F55\u5199\u5165\u5931\u8D25\uFF0C\u5DF2\u56DE\u6EDA\u79FB\u52A8", "error.repo.installState");
+      }
+      return result;
     })
   };
 }

@@ -3912,6 +3912,7 @@ export {
   addCustomSources,
   assignSkillCategory,
   browseDirectories,
+  checkedBatchDirectory,
   checkedRepositoryRootDefinition,
   createCategory,
   createSkill,

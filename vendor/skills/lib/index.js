@@ -11,7 +11,6 @@ import {
   setCategoryEnabled,
   setSkillNote,
   setBatchEnabled,
-  moveSkill,
   importSkill,
   importUploadedSkill,
   browseDirectories,
@@ -267,7 +266,7 @@ function apply(ctx, config) {
       const sources = await repositories.sources();
       for (const root of snapshot.roots) {
         const realRoot = await realpath(root.path).catch(() => root.path);
-        for (const skill of root.skills || []) skill.installSource = sources[installationSourceKey(realRoot, skill.name)] ?? null;
+        for (const skill of root.skills || []) skill.installSource = sources[installationSourceKey(realRoot, skill.batch ? `${skill.batch}/${skill.name}` : skill.name)] ?? null;
       }
     } catch (caught) {
       const error = caught;
@@ -417,7 +416,7 @@ function apply(ctx, config) {
         if (target && "ok" in target && target.ok === false) return target;
         const pack = await loadCatalogPackage(b);
         const catalogId = b.catalog === "skillsh" ? `skillsh:${b.source}/${b.skillId}` : `clawhub:${b.owner}/${b.slug}`;
-        return enqueueMutation(() => repositories.installCatalog(catalogId, pack, { root: b.root, ...b.workspace === void 0 ? {} : { workspace: b.workspace } }));
+        return enqueueMutation(() => repositories.installCatalog(catalogId, pack, { root: b.root, ...b.workspace === void 0 ? {} : { workspace: b.workspace }, ...b.batch === void 0 ? {} : { batch: b.batch } }));
       }, { queued: false, afterSuccess: afterWrite })
     },
     {
@@ -511,7 +510,7 @@ function apply(ctx, config) {
     {
       path: `${API_PREFIX}/batch-move`,
       methods: ["POST"],
-      fetch: (req) => handlePost(req, (b) => moveSkill(String(b.root || "dsh"), String(b.name || ""), b.batch === void 0 ? "" : String(b.batch), log), { afterSuccess: afterWrite })
+      fetch: (req) => handlePost(req, (b) => repositories.moveSkill(String(b.root || "dsh"), String(b.name || ""), b.batch === void 0 ? "" : String(b.batch), registeredWorkspacePaths(ctx)), { afterSuccess: afterWrite })
     },
     {
       path: `${API_PREFIX}/source-enable`,
