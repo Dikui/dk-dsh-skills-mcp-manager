@@ -4,7 +4,7 @@
 
 ## 独立项目与版本
 
-本仓库从 `dk-dsh-back` 提取完整插件，源码、客户端构建、测试和安装入口均位于项目根目录，不再依赖 workspace。保留原 Git 历史；独立项目从 **0.0.1** 起计数（当前 **0.0.7**），功能与 DSH 兼容范围没有回退。Skills 管理、递归发现和 MCP 管理继续作为一个完整安装包发布。
+本仓库从 `dk-dsh-back` 提取完整插件，源码、客户端构建、测试和安装入口均位于项目根目录，不再依赖 workspace。保留原 Git 历史；独立项目从 **0.0.1** 起计数（当前 **0.0.8**），功能与 DSH 兼容范围没有回退。Skills 管理、递归发现和 MCP 管理继续作为一个完整安装包发布。
 
 仓库：<https://github.com/Dikui/dk-dsh-skills-mcp-manager>。
 
@@ -13,7 +13,7 @@
 ## 安装与切换
 
 1. 在 DSH 插件管理中停用旧的 `dk-recursive-skills`、`@michengai/dsh-skills-manager` 和 `@oh-agent/dsh-mcp-manager`（保留其数据和技能文件）。不要同时启用，避免重复扫描、注册 API 和技能提供器。
-2. 上传本项目生成的 `dk-dsh-skills-mcp-manager-0.0.7.tgz` 并升级/启用同名插件。仅保留这一个插件启用。
+2. 上传本项目生成的 `dk-dsh-skills-mcp-manager-0.0.8.tgz` 并升级/启用同名插件。仅保留这一个插件启用。
 3. 如果插件管理提示需重启，先完整退出并重新启动 DSH，再刷新 GUI 并在设置中打开 **Skills & MCP**；不要仅靠页面刷新保证宿主代码已替换。原 Skills 侧栏入口及入口位置选项统一收敛为此设置入口。
 4. 回滚：停用新版本，恢复旧 Manager 安装包并重新启用独立 `dk-recursive-skills`；旧版各插件用户也可恢复原来的插件组合。
 
@@ -86,7 +86,7 @@ npm run build
 npm test
 ```
 
-目标宿主：DSH 0.2.2-rc.3，peer 版本精确锁定。递归模块依赖官方导出的 `FileSystemSkillProvider.roots` 和 `watchManager` 实现钩子；升级宿主必须重新验证。`vendor/` 基于安装版本并保留许可证；Skills 后端包含本项目的嵌套发现与分类目录保护修复；`build.js` 适配客户端入口、移除上游反馈按钮并使用宿主主按钮配色，`client-main.js` 提供统一导航。构建只生成客户端，不会从上游同步后端。手动更新 `vendor/` 时，须保留两个管理后端不注册聊天工具的本地改动，运行 `node --test test/mcp-route.test.js test/skills-route.test.js` 检查注册边界和设置 API，再验证构建锚点及 GUI。
+目标宿主：DSH 0.2.2-rc.3 与 0.3.0-rc.1（peer 联合范围 `>=0.2.2-rc.3 <0.3.0 || ^0.3.0-rc.1`，安装器据此取与宿主同线的 `@deepseek-ai/dsh-skill-filesystem`）。递归模块依赖官方导出的 `FileSystemSkillProvider.roots`、`get` 和 `watchManager` 实现钩子：0.3.0 的 `roots(cwd, signal)` 已透传取消信号，基类构造会用 `ctx.inject(["execHosts"])` 连接执行宿主；若上游移除 `watchManager`，`list` 返回不完整结果并在日志说明原因，不再抛错。升级宿主必须重新验证：把 `@deepseek-ai/dsh-skill-filesystem` 换到目标版本后重跑 `npm test`（如 `npm i --no-save --force @deepseek-ai/dsh-skill-filesystem@<版本>`）；0.3.0-rc.1 下 64 项测试通过。`vendor/` 基于安装版本并保留许可证；Skills 后端包含本项目的嵌套发现与分类目录保护修复；`build.js` 适配客户端入口、移除上游反馈按钮并使用宿主主按钮配色，`client-main.js` 提供统一导航。构建只生成客户端，不会从上游同步后端。手动更新 `vendor/` 时，须保留两个管理后端不注册聊天工具的本地改动，运行 `node --test test/mcp-route.test.js test/skills-route.test.js` 检查注册边界和设置 API，再验证构建锚点及 GUI。
 
 自动检查覆盖后端组合/配置、客户端单入口注册、分页切换、上下文透传和卸载清理；不替代真实宿主中的端到端操作验收。此包未自动替换当前运行中的插件。
 

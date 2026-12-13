@@ -17,7 +17,8 @@ test('runtime and Manager share recursive discovery with live invalidation', asy
   let invalidate;
   let provider;
   const warnings = [];
-  const ctx = { get: () => undefined, logger: { warn: message => warnings.push(message) } };
+  // 0.3.0 的基类构造函数会调用 ctx.inject 连接执行宿主。
+  const ctx = { get: () => undefined, inject: () => () => {}, logger: { warn: message => warnings.push(message) } };
   async function put(path, content) {
     await mkdir(join(path, '..'), { recursive: true });
     await writeFile(path, content);
@@ -85,6 +86,7 @@ test('filesystem policy denial is propagated without host fallback', async () =>
   const denied = Object.assign(new Error('denied'), { code: 'FS_ACCESS_DENIED' });
   const provider = new RecursiveSkillProvider({
     get: () => ({ resolve: async () => { throw denied; } }),
+    inject: () => () => {},
     logger: { warn() {} },
   }, { signal: controller.signal, invalidate() {} }, {
     includeDefaultRoots: false, customSkillDirs: ['/denied'], watch: false,
@@ -98,7 +100,7 @@ test('plugin registers and disposes its provider', async () => {
   let provider, dispose, observed;
   const controller = new AbortController();
   apply({
-    get: () => undefined, logger: { warn() {} },
+    get: () => undefined, inject: () => () => {}, logger: { warn() {} },
     skills: { registerProvider(create) { provider = create({ signal: controller.signal, invalidate() {} }); } },
     effect(create) { dispose = create(); },
     on(event, handler) { assert.equal(event, 'fs/observed'); observed = handler; },
@@ -114,7 +116,7 @@ test('plugin registers and disposes its provider', async () => {
 test('shared depth limit reports incomplete discovery without loading deeper skills', async () => {
   const temp = await realpath(await mkdtemp(join(tmpdir(), 'dk-shared-skills-')));
   const controller = new AbortController();
-  const provider = new RecursiveSkillProvider({ get: () => undefined, logger: { warn() {} } }, {
+  const provider = new RecursiveSkillProvider({ get: () => undefined, inject: () => () => {}, logger: { warn() {} } }, {
     signal: controller.signal, invalidate() {},
   }, { includeDefaultRoots: false, customSkillDirs: [temp], watch: false });
   try {
@@ -159,7 +161,7 @@ test('authorized filesystem discovery loads nested files and rejects denied chil
     processPath: target => target.displayPath,
     readText: async target => readFile(target.displayPath, 'utf8'),
   };
-  const provider = new RecursiveSkillProvider({ get: () => fileSystem, logger: { warn() {} } }, {
+  const provider = new RecursiveSkillProvider({ get: () => fileSystem, inject: () => () => {}, logger: { warn() {} } }, {
     signal: controller.signal, invalidate() {},
   }, { includeDefaultRoots: false, customSkillDirs: [temp], watch: false });
   try {
@@ -180,7 +182,7 @@ test('authorized filesystem discovery loads nested files and rejects denied chil
 test('watch installation precedes content reads', async () => {
   const temp = await realpath(await mkdtemp(join(tmpdir(), 'dk-watch-order-')));
   const controller = new AbortController();
-  const provider = new RecursiveSkillProvider({ get: () => undefined, logger: { warn() {} } }, {
+  const provider = new RecursiveSkillProvider({ get: () => undefined, inject: () => () => {}, logger: { warn() {} } }, {
     signal: controller.signal, invalidate() {},
   }, { includeDefaultRoots: false, customSkillDirs: [temp], watch: false });
   try {
@@ -188,6 +190,28 @@ test('watch installation precedes content reads', async () => {
     // Simulate a file changing while watcher initialization is in flight.
     provider.watchManager.observeRoots = async () => writeFile(join(temp, 'skill.md'), body('after'));
     assert.deepEqual((await provider.list({})).map(x => x.name), ['after']);
+  } finally {
+    await provider.dispose();
+    controller.abort();
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+// small/spec — a host that drops the watcher hook degrades to a rescan instead of crashing.
+test('missing upstream watchManager reports incomplete discovery', async () => {
+  const temp = await realpath(await mkdtemp(join(tmpdir(), 'dk-no-watch-')));
+  const controller = new AbortController();
+  const warnings = [];
+  const provider = new RecursiveSkillProvider({ get: () => undefined, inject: () => () => {}, logger: { warn: message => warnings.push(message) } }, {
+    signal: controller.signal, invalidate() {},
+  }, { includeDefaultRoots: false, customSkillDirs: [temp], watch: false });
+  try {
+    await writeFile(join(temp, 'skill.md'), body('nowatch'));
+    provider.watchManager = undefined;
+    const result = await provider.list({});
+    assert.equal(result.complete, false);
+    assert.deepEqual(result.candidates.map(x => x.name), ['nowatch']);
+    assert.ok(warnings.some(message => message.includes('watchManager')));
   } finally {
     await provider.dispose();
     controller.abort();

@@ -14,7 +14,8 @@ export class RecursiveSkillProvider extends FileSystemSkillProvider {
     const watched = [];
     const scans = [];
     let complete = true;
-    for (const root of await super.roots(options.cwd)) {
+    // 0.3.0 accepts an abort signal here; 0.2.2 ignores the extra argument.
+    for (const root of await super.roots(options.cwd, options.signal)) {
       options.signal?.throwIfAborted();
       const scan = await discoverReadonlyEntries(root.path, {
         fileSystem: root.trustedHost ? undefined : this.ctx.get('fs'),
@@ -24,8 +25,13 @@ export class RecursiveSkillProvider extends FileSystemSkillProvider {
       watched.push(...scan.directories.map(path => ({ ...root, path })));
       scans.push({ root, scan });
     }
-    try { await this.watchManager.observeRoots(watched); }
-    catch (error) { options.signal?.throwIfAborted(); complete = false; }
+    if (this.watchManager) {
+      try { await this.watchManager.observeRoots(watched); }
+      catch (error) { options.signal?.throwIfAborted(); complete = false; }
+    } else {
+      this.ctx.logger.warn('upstream provider exposes no watchManager; recursive skill edits need a rescan');
+      complete = false;
+    }
     for (const { root, scan } of scans) {
       for (const entry of scan.entries) {
         options.signal?.throwIfAborted();
@@ -45,6 +51,10 @@ export class RecursiveSkillProvider extends FileSystemSkillProvider {
       }
     }
     return complete ? candidates : { candidates, complete: false };
+  }
+
+  dispose() {
+    return this.watchManager ? super.dispose() : Promise.resolve();
   }
 }
 
