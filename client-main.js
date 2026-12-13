@@ -7,9 +7,10 @@ const IS_ZH = typeof navigator !== 'undefined' && /^zh/i.test(navigator.language
 
 const TEXT = IS_ZH ? {
   install: '安装批次',
-  title: '安装到批次',
-  hint: '来源目录中每个含 SKILL.md 的子目录（或 .md 文件）会安装到批次下。批次目录为 ~/.dsh/skills/<批次>/<技能>/。',
-  batchName: '批次名称',
+  title: '从本地目录安装技能',
+  hint: '可指定技能组。留空时，技能集合自动分组，独立技能安装到根目录。',
+  batchName: '技能组（可选）',
+  automatic: '留空自动选择',
   sourcePath: '来源目录（绝对路径）',
   conflict: '同名技能',
   skip: '跳过',
@@ -22,9 +23,10 @@ const TEXT = IS_ZH ? {
   failed: '失败',
 } : {
   install: 'Install batch',
-  title: 'Install into batch',
-  hint: 'Each subdirectory containing SKILL.md (or .md file) in the source is installed into the batch at ~/.dsh/skills/<batch>/<skill>/.',
-  batchName: 'Batch name',
+  title: 'Install skills from a local folder',
+  hint: 'Choose a skill group, or leave blank to group collections automatically and install standalone skills at the root.',
+  batchName: 'Skill group (optional)',
+  automatic: 'Automatic if blank',
   sourcePath: 'Source directory (absolute path)',
   conflict: 'On duplicate',
   skip: 'Skip',
@@ -85,7 +87,8 @@ async function request(path, body) {
 
 function summaryOf(result, t) {
   const count = list => Array.isArray(list) ? list.length : 0;
-  return `${t.imported} ${count(result && result.imported)} / ${t.skipped} ${count(result && result.skipped)} / ${t.failed} ${count(result && result.failed)}`;
+  const target = result?.batch ? ` · ${result.batch}/` : '';
+  return `${t.imported} ${count(result?.imported)} / ${t.skipped} ${count(result?.skipped)} / ${t.failed} ${count(result?.failed)}${target}`;
 }
 
 // Batches are rendered inside skills.Page by build.js. This component only
@@ -104,7 +107,9 @@ function BatchInstall(props) {
   React.useEffect(() => {
     const onOpen = event => {
       const name = event && event.detail && event.detail.batch;
-      if (typeof name === 'string' && name) setBatchName(name);
+      setBatchName(typeof name === 'string' ? name : '');
+      setSource('');
+      setConflict('skip');
       setOpen(true);
     };
     window.addEventListener('dsh-batch-install', onOpen);
@@ -115,8 +120,8 @@ function BatchInstall(props) {
     event.preventDefault();
     const name = batchName.trim();
     const from = source.trim();
-    if (!name || !from) {
-      setError(`${t.batchName} / ${t.sourcePath}`);
+    if (!from) {
+      setError(t.sourcePath);
       return;
     }
     setBusy(true);
@@ -124,7 +129,7 @@ function BatchInstall(props) {
     setNotice(null);
     try {
       const result = await request('/import', {
-        root: 'dsh', source: from, batch: name, conflict,
+        root: 'dsh', source: from, ...(name ? { batch: name } : {}), conflict,
       });
       setNotice(summaryOf(result, t));
       setSource('');
@@ -173,7 +178,7 @@ function BatchInstall(props) {
         h('label', { style: fieldStyle },
           h('span', { style: labelStyle }, t.batchName),
           h('input', {
-            value: batchName, style: inputStyle, placeholder: 'gungnir',
+            value: batchName, style: inputStyle, placeholder: t.automatic,
             onChange: event => setBatchName(event.target.value),
           })),
         h('label', { style: fieldStyle },

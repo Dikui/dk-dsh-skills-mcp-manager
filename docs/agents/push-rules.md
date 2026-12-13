@@ -20,4 +20,9 @@ vendor/skills/lib/client.js token:t[.]detail[.]token
 vendor/skills/lib/repository-updates.js token: plan[.]token
 vendor/mcp/lib/ops.js ^  const secret = has[L]iteralSecret[(]server[)];
 vendor/mcp/lib/canonical.js ^ [*]   --figma-api-key=fi[g]d_xxx[[:space:]]+[(]inline value[)]
+# 仅限更新预览的模拟响应、对应断言及测试中传递预览结果的两行。
+test/client-batches.test.js ^      '/repositories/preview': [{] changes: [[][{] path: 'SKILL[.]md', kind: 'changed' [}][]], token[:] 'reviewed', localModified: false [}],$
+test/client-batches.test.js ^    [{] path: '/repositories/update', body: [{] [.][.][.]copy, token[:] 'reviewed', overwrite: false [}] [}],$
+test/repository-batches.test.js ^  await manager[.]update[(][{] [.][.][.]item, token[:] preview[.]token [}][)];$
+test/repository-batches.test.js ^  await manager[.]rollback[(][{] [.][.][.]item, batch: 'custom', token[:] rollback[.]token [}][)];$
 ```

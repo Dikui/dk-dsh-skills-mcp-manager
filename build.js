@@ -19,11 +19,7 @@ assert(skills.includes(categoryAnchor), 'Skills category group anchor changed');
 skills = skills.replace(categoryAnchor, categoryAnchor.replace('function Hr(', 'function Hr0('));
 const sourceAnchor = 'function Ke(a,n,f,N){var w=(f||$)';
 assert(skills.includes(sourceAnchor), 'Skills source component anchor changed');
-const batchRuntime = `function BatchPayload(p,d){
-  var b=d&&typeof d.batch==="string"?d.batch.trim():"";
-  return b?Object.assign({},p,{batch:b}):p;
-}
-function BatchSection(a,b,rows,scope,f,N){
+const batchRuntime = `function BatchSection(a,b,rows,scope,f,N){
   var key=JSON.stringify(["batch",N||"",a.key,b.name]);
   var open=U[key]===void 0?!!(ce||K.status):U[key];
   var all=scope||rows;
@@ -67,33 +63,95 @@ function Hr(a,n,f,N,w){
 `;
 skills = skills.replace(sourceAnchor, batchRuntime + sourceAnchor);
 
-// Repository and catalog installs carry the destination's batch into the
-// existing install endpoints. Uploaded/local imports keep their own modal.
-const repoInstallPayload = 'let i=s==="install"?Ce(c):t.copy&&ne(t.copy)';
-assert(skills.includes(repoInstallPayload), 'Skills repository install payload anchor changed');
-skills = skills.replace(repoInstallPayload, 'let i=s==="install"?BatchPayload(Ce(c),c):t.copy&&ne(t.copy)');
-const bulkInstallPayload = 'let y=t.op==="install"?Ce(te):null;';
-assert(skills.includes(bulkInstallPayload), 'Skills bulk install payload anchor changed');
-skills = skills.replace(bulkInstallPayload, 'let y=t.op==="install"?BatchPayload(Ce(te),te):null;');
-const catalogInstallPayload = 's=Ce(te);return X(async()=>{let c=await k("/catalog/install"';
-assert(skills.includes(catalogInstallPayload), 'Skills catalog install payload anchor changed');
-skills = skills.replace(catalogInstallPayload, 's=BatchPayload(Ce(te),te);return X(async()=>{let c=await k("/catalog/install"');
+function replaceOnce(anchor, replacement) {
+  assert.equal(skills.split(anchor).length, 2, `Skills client anchor changed: ${anchor}`);
+  skills = skills.replace(anchor, () => replacement);
+}
 
-// Default the batch field to the repository owner when an install dialog
-// opens, so repository skills land under their source by default.
-const installDialog = 'function Ea(t,s,c,i){xe.current||t==="uninstall"&&(!i||!i.canUninstall||!ne(i))||(J(null),Z({type:t,repo:s,skill:c,copy:i}))}';
-assert(skills.includes(installDialog), 'Skills install dialog anchor changed');
-skills = skills.replace(installDialog, 'function Ea(t,s,c,i){xe.current||t==="uninstall"&&(!i||!i.canUninstall||!ne(i))||(J(null),t==="install"&&s&&s.owner&&dt(function(x){return Object.assign({},x,{batch:String(s.owner).toLowerCase().replace(/[^a-z0-9._-]+/g,"-")})}),Z({type:t,repo:s,skill:c,copy:i}))}');
+// kr and rs are the upstream destination serializer and picker shared by
+// single, bulk, catalog, upload and creation. Keep grouping at this boundary,
+// not inside the unrelated source-list component.
+const destinationPayload = 'function kr(r){return r.scope==="workspace"?{workspace:r.workspace}:{root:r.location==="agents"?"agents":"dsh"}}';
+replaceOnce(destinationPayload, `function kr(r){
+  if(r.scope==="workspace")return {workspace:r.workspace};
+  if(r.location==="agents")return {root:"agents"};
+  const batch=r.batch?.trim();
+  return batch?{root:"dsh",batch}:{root:"dsh"};
+}`);
+
+// Preserve the chosen location between dialogs, but never the last group.
+for (const open of ['Z({type:t,repo:s,skill:c,copy:i})', 'Z({type:"catalog-install",target:t})', 'Z({type:"bulk-review"})']) {
+  replaceOnce(open, `dt(prev=>({...prev,batch:""})),${open}`);
+}
 
 const copyPayload = 'return t.installedRoot==="dsh"||t.installedRoot==="agents"?{root:t.installedRoot}:null';
-assert(skills.includes(copyPayload), 'Skills copy payload anchor changed');
-skills = skills.replace(copyPayload, 'return t.installedRoot==="dsh"||t.installedRoot==="agents"?{root:t.installedRoot,...t.installedRoot==="dsh"?{batch:t.batch||""}:{}}:null');
+replaceOnce(copyPayload, 'return t.installedRoot==="dsh"||t.installedRoot==="agents"?{root:t.installedRoot,...t.installedRoot==="dsh"?{batch:t.batch||""}:{}}:null');
 
-const destinationPicker = 'l(be,{t:u,value:te,disabled:W,allowAgents:!0,workspaces:Re,userDestinations:ie,onChange:i=>{xe.current||dt({...te,...i})}})';
-assert.equal(skills.split(destinationPicker).length - 1, 2, 'Skills destination picker anchor changed');
-const destinationPickerWithReset = destinationPicker.replace('dt({...te,...i})', 'dt({...te,...i,...((i.scope&&i.scope!=="user")||(i.location&&i.location!=="dsh"))?{batch:""}:{}})');
-const batchField = `,te.scope==="user"&&te.location==="dsh"?l("label",{className:"dssm-field"},l("span",{className:"dssm-label"},u("format.locale")==="zh-CN"?"\\u6279\\u6B21":"Batch"),l("input",{type:"text",value:te.batch||"",placeholder:u("format.locale")==="zh-CN"?"\\u6765\\u6E90\\u540D\\uFF0C\\u5982 gungnir\\uFF1B\\u7559\\u7A7A\\u5B89\\u88C5\\u5230\\u6839\\u76EE\\u5F55":"Source name, e.g. gungnir; empty for root",onChange:i=>{xe.current||dt({...te,batch:i.target.value})},style:{width:"100%",padding:"8px 10px",borderRadius:"8px",border:"1px solid var(--dsw-alias-border-secondary, #d0d0d0)",background:"var(--dsw-alias-bg-primary, #fff)",color:"inherit"}}),l("p",{className:"dssm-note"},u("format.locale")==="zh-CN"?"\\u6279\\u6B21\\u53EA\\u80FD\\u7528\\u4E8E DSH \\u7528\\u6237\\u6280\\u80FD\\u76EE\\u5F55\\uFF0C\\u4E14\\u540C\\u4E00\\u6279\\u6B21\\u53EA\\u80FD\\u653E\\u540C\\u4E00\\u6765\\u6E90\\u3002":"Batches are DSH user skills only; one batch holds one source.")):null`;
-skills = skills.replaceAll(destinationPicker, destinationPickerWithReset + batchField);
+// DSH can have several copies of the same skill under a single user root.
+// Include the group in row/selection keys and distinguish it in the displayed path.
+replaceOnce('+(c.installedWorkspace||"")}', '+(c.installedWorkspace||"")+"\\x01"+(c.batch||"")}');
+replaceOnce('+(C.workspace||""),C)', '+(C.workspace||"")+"\\x01"+(C.batch||""),C)');
+replaceOnce('de.root===i.root&&de.workspace===i.workspace', 'de.root===i.root&&de.workspace===i.workspace&&de.batch===i.batch');
+replaceOnce('key:JSON.stringify([c.installedRoot,c.installedWorkspace||""])', 'key:d');
+replaceOnce('path:y}}function rt(t)', 'path:t.batch?y+"/"+t.batch:y}}function rt(t)');
+const uninstallTarget = '...C.copy?.installedWorkspace?{workspace:C.copy.installedWorkspace}:{}';
+replaceOnce(uninstallTarget, `${uninstallTarget},...C.copy.installedRoot==="dsh"&&!C.copy.installedWorkspace?{batch:C.copy.batch||""}:{}`);
+
+// The catalog's optimistic row must match the server row even if refresh fails:
+// /delete uses the complete relative name rather than a separate batch field.
+replaceOnce('key:JSON.stringify([c.id,c.installedRoot,c.installedWorkspace||""])', 'key:JSON.stringify([c.id,c.installedRoot,c.installedWorkspace||"",c.name])');
+replaceOnce('let d=s.root||"dsh";Jt(A=>A.some(x=>x.id===i&&x.installedRoot===d&&x.installedWorkspace===s.workspace)?A:[...A,{id:i,name:c.name,installedRoot:d,',
+  `let d=s.root||"dsh",batch=c.batch||null,name=batch?batch+"/"+c.name:c.name;
+  Jt(A=>A.some(x=>x.id===i&&x.installedRoot===d&&x.installedWorkspace===s.workspace&&x.name===name)?A:[...A,{id:i,name,batch,installedRoot:d,`);
+replaceOnce('i.id===t.id&&i.installedRoot===t.installedRoot&&i.installedWorkspace===t.installedWorkspace',
+  'i.id===t.id&&i.installedRoot===t.installedRoot&&i.installedWorkspace===t.installedWorkspace&&i.name===t.name');
+
+// All non-DSH changes clear the field before switching back to the user root.
+const picker = 'function rs({react:r,SourceSelect:e,translateError:m}){';
+replaceOnce(picker, `function rs(options){
+  const h=options.react.createElement, Picker=basePicker(options);
+  return function GroupDestination(props){
+    const {value,disabled,onChange,t,groupRequired}=props;
+    const zh=t("format.locale")==="zh-CN";
+    const label=groupRequired?(zh?"技能组（必填）":"Skill group (required)"):(zh?"技能组（可选）":"Skill group (optional)");
+    const hint=groupRequired?(zh?"所选文件没有共同目录，请指定技能组。":"These files have no common folder. Enter a skill group."):
+      (zh?"留空时，技能集合自动分组，独立技能安装到根目录。":"Leave blank to group collections automatically and install standalone skills at the root.");
+    function change(patch){
+      if(disabled)return;
+      const next={...value,...patch};
+      if(next.scope!=="user"||next.location!=="dsh")next.batch="";
+      onChange(next);
+    }
+    return h(options.react.Fragment,null,
+      h(Picker,{...props,onChange:change}),
+      value.scope==="user"&&value.location==="dsh"?h("label",{className:"dssm-field"},
+        h("span",{className:"dssm-label"},label),
+        h("input",{type:"text",disabled,required:groupRequired,value:value.batch||"",placeholder:groupRequired?"":zh?"留空自动选择":"Automatic if blank",
+          onChange:event=>change({batch:event.target.value}),
+          style:{width:"100%",padding:"8px 10px",borderRadius:"8px",border:"1px solid var(--dsw-alias-border-l2)",background:"var(--dsw-alias-bg-layer-1)",color:"inherit"}}),
+        h("span",{className:"dssm-note"},hint)):null);
+  }
+}
+${picker.replace('function rs(', 'function basePicker(')}`);
+
+// Let the backend validate frontmatter and exclude ordinary Markdown docs.
+// Keep the upstream file count, per-file size, total size and ZIP checks.
+replaceOnce('var m=e.some(function(M){return Sr(M).includes("/")});if(m){', String.raw`var m=e.some(file=>Sr(file).includes("/"));
+if(m||e.length>1&&e.every(file=>/\.md$/i.test(Sr(file))&&!/^skill\.md$/i.test(Sr(file)))){
+  const first=Sr(e[0]).split("/")[0];
+  const folder=e.every(file=>Sr(file).startsWith(first+"/"))?first:"";`);
+replaceOnce('kind:"folder",name:Sr(e[0]).split("/")[0]', 'kind:"folder",name:folder');
+replaceOnce(String.raw`/(^|\/)skill\.md$/i.test(Sr(M))`, String.raw`/\.md$/i.test(Sr(M))`);
+replaceOnce('type:"file",accept:".zip,.md"', 'type:"file",multiple:true,accept:".zip,.md"');
+replaceOnce('function $a(){!ke||!Wt(Je,ve,nt)||Es(ke)', `function needsUploadGroup(){
+  return ke?.kind==="folder"&&!ke.name&&Je.scope==="user"&&Je.location==="dsh";
+}
+function uploadReady(){return ke&&Wt(Je,ve,nt)&&(!needsUploadGroup()||!!Je.batch?.trim())}
+function $a(){!uploadReady()||Es(ke)`);
+replaceOnce('k||!ke||!Wt(Je,ve,nt)', 'k||!uploadReady()');
+replaceOnce('o(No,{t:e,value:Je,disabled:k', 'o(No,{t:e,value:Je,groupRequired:needsUploadGroup(),disabled:k');
+replaceOnce('e("upload.drop.copy")', 'e("format.locale")==="zh-CN"?"支持 ZIP、技能文件夹、单个 SKILL.md 或多个 Markdown 技能":"Supports ZIP, skill folders, a single SKILL.md, or multiple Markdown skills"');
+replaceOnce('e("upload.requirement.skill")', 'e("format.locale")==="zh-CN"?"请选择技能包或 Markdown 技能。独立 .md 文件的开头须含 name 和 description 元数据。":"Select skill folders or Markdown skills. Standalone .md files must start with name and description in frontmatter."');
 
 const batchMenuAnchor = 'n.installSource&&n.linked!==!0&&s.push({value:"update",label:e("repo.manageUpdate")})';
 assert(skills.includes(batchMenuAnchor), 'Skills batch move menu anchor changed');
@@ -107,7 +165,7 @@ ${batchMenuAnchor}`);
 const batchMoveHandler = 'R==="update"&&(za.focusSource(n.installSource,n.name),B("repositories"))';
 assert(skills.includes(batchMoveHandler), 'Skills batch move handler anchor changed');
 skills = skills.replace(batchMoveHandler, `if(R.indexOf("batch:")===0){var batchTarget=R.slice(6);ae("/batch-move",N({root:a.key,name:n.name,batch:batchTarget}))}
-${batchMoveHandler}`);
+${batchMoveHandler.replace('n.installSource,n.name', 'n.installSource,n.name.split("/").pop()')}`);
 const categoryCreateAnchor = 'K.group!=="repo"&&w.push(Kt(e("category.create"),it("M8 2.5v11M2.5 8h11"),function(){me(""),I({type:"category-create",root:a.key,workspace:n})},!1,k))';
 assert(skills.includes(categoryCreateAnchor), 'Skills source action anchor changed');
 skills = skills.replace(categoryCreateAnchor, `${categoryCreateAnchor},a.key==="dsh"&&w.push(Kt(e("format.locale")==="zh-CN"?"\\u5B89\\u88C5\\u6279\\u6B21":"Install batch",it("M2 5.5h3l1.2 1.5H13v6H2zM7.5 8.5v3M6 10h3"),function(){window.dispatchEvent(new CustomEvent("dsh-batch-install"))},!1,k))`);

@@ -9,7 +9,7 @@ import {
   isAbsolute,
   sep
 } from "node:path";
-import { promises as fs, readFileSync } from "node:fs";
+import { constants, promises as fs, readFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { unzipSync } from "fflate";
 import {
@@ -1224,7 +1224,13 @@ function isDshRoot(root) {
 }
 const BATCH_RESERVED_NAMES = /* @__PURE__ */ new Set(["node_modules", "skill.md"]);
 function validBatchName(name) {
-  return typeof name === "string" && name !== "" && name !== "." && name !== ".." && !name.startsWith(".") && name.length <= MAX_ENTRY_NAME_LENGTH && !BATCH_RESERVED_NAMES.has(name.toLowerCase()) && !/[\\/:*?"<>|\0]/.test(name) && !/[. ]$/.test(name) && !WINDOWS_DEVICE_NAME_RE.test(name) && basename(name) === name;
+  return typeof name === "string" && name !== "" && name !== "." && name !== ".." && !name.startsWith(".") && name.length <= MAX_ENTRY_NAME_LENGTH && !BATCH_RESERVED_NAMES.has(name.toLowerCase()) && !/[\\/:*?"<>|\x00-\x1f\x7f]/.test(name) && !/[. ]$/.test(name) && !WINDOWS_DEVICE_NAME_RE.test(name) && basename(name) === name;
+}
+function collectionBatchName(value) {
+  const name = typeof value === "string" ? value.trim() : "";
+  if (!validBatchName(name)) return "";
+  const normalized = /[^\x00-\x7f]/.test(name) ? name : toKebab(name);
+  return validBatchName(normalized) ? normalized : "";
 }
 function batchDirectoryPath(root, batch) {
   if (!validBatchName(batch)) return null;
@@ -2885,7 +2891,19 @@ async function analyzeSource(source) {
     params: { path: source }
   };
 }
-async function collectCandidates(dir) {
+// A collection can include README.md and other documentation. Inspect only
+// the frontmatter prefix of flat files; never read a whole local document here.
+async function isFlatSkill(path) {
+  const file = await fs.open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const { buffer, bytesRead } = await file.read({ buffer: Buffer.alloc(64 * 1024) });
+    const { map } = parseSkillDoc(buffer.toString("utf8", 0, bytesRead));
+    return !!(map.name && map.description);
+  } finally {
+    await file.close();
+  }
+}
+async function collectCandidates(dir, filterDocs = false) {
   const items = await fs.readdir(dir, { withFileTypes: true });
   const out = [];
   for (const it of items) {
@@ -2913,6 +2931,7 @@ async function collectCandidates(dir) {
         });
       }
     } else if (it.isFile() && it.name.toLowerCase().endsWith(".md") && it.name.toLowerCase() !== "skill.md") {
+      if (filterDocs && !await isFlatSkill(join(dir, it.name))) continue;
       out.push({
         source: join(dir, it.name),
         kebab: toKebab(it.name.slice(0, -3)),
@@ -2922,6 +2941,58 @@ async function collectCandidates(dir) {
     }
   }
   return out;
+}
+function localCollectionName(analysis) {
+  const source = resolve(analysis.source);
+  const dir = analysis.kind === "single" ? dirname(source) : source;
+  return basename(dir).toLowerCase() === "skills" ? basename(dirname(dir)) : basename(dir);
+}
+async function hasCollectionPeer(source) {
+  const dir = dirname(resolve(source));
+  if (basename(dir).toLowerCase() !== "skills" || !(await lstatOrNull(dir))?.isDirectory()) return false;
+  let count = 0;
+  for await (const item of await fs.opendir(dir)) {
+    if (++count > MAX_UPLOAD_ENTRIES) break;
+    if (item.name === basename(source) || !validBatchName(item.name)) continue;
+    if (item.isDirectory() && (await lstatOrNull(join(dir, item.name, "SKILL.md")))?.isFile()) return true;
+    if (item.isFile() && /\.md$/i.test(item.name) && await isFlatSkill(join(dir, item.name))) return true;
+  }
+  return false;
+}
+// Remember only explicit local collection choices, separate from enablement
+// policy and Git tracking. A path digest keeps unrelated checkouts distinct.
+async function localGroupChoice(definition, member) {
+  const parent = pathIdentity(await fs.realpath(dirname(resolve(member))));
+  const key = createHash("sha256").update(parent).digest("hex");
+  const dir = join(managerHomePath(), "import-groups");
+  const file = join(dir, `${key}.json`);
+  const safe = await checkedUserRootAncestors({ path: dir });
+  if (safe.ok === false) return safe;
+  const info = await lstatOrNull(file);
+  let batch = "";
+  if (info) {
+    if (!info.isFile() || info.size > 1024) return { ok: false, code: "error.state.invalid", error: "本地技能组记录不安全" };
+    const name = JSON.parse(await fs.readFile(file, "utf8"));
+    const group = await checkedBatchDirectory(definition, name);
+    if (group.ok === false) return group;
+    if (group.exists) batch = group.name;
+  }
+  return { batch, async remember(name) {
+    await fs.mkdir(dir, { recursive: true });
+    await writeFileAtomically(file, JSON.stringify(name));
+  } };
+}
+async function collectLocalSkills(source, useGroups) {
+  const candidates = await collectCandidates(source, useGroups);
+  if (useGroups && !candidates.length) {
+    // A repository root may also contain README.md. Prefer its actual skills tree.
+    const skills = join(source, "skills");
+    if ((await lstatOrNull(skills))?.isDirectory()) {
+      const members = await collectCandidates(skills, true);
+      if (members.length) return members;
+    }
+  }
+  return candidates;
 }
 async function assertNoSymbolicLinks(source) {
   const pending = [{ path: source, depth: 0 }];
@@ -3055,20 +3126,11 @@ async function replaceWithCopy(source, dest, isDir, existing = []) {
 }
 async function importSkill(source, log, options = {}) {
   const requestedRoot = Object.prototype.hasOwnProperty.call(options, "root") ? options.root : rootByKey("dsh");
-  const definition = await checkedWritableRootDefinition(requestedRoot);
+  const definition = await checkedRepositoryRootDefinition(requestedRoot);
   if (definition && definition.ok === false) return definition;
   if (!definition) return readonlyError("create");
   const conflict = options.conflict === "overwrite" ? "overwrite" : "skip";
   const dryRun = options.dryRun === true;
-  const requestedBatch = typeof options.batch === "string" ? options.batch.trim() : "";
-  let targetRoot = definition.path;
-  let batchName = null;
-  if (requestedBatch !== "") {
-    const checked = await checkedBatchDirectory(definition, requestedBatch, { create: false });
-    if (checked.ok === false) return checked;
-    targetRoot = checked.path;
-    batchName = checked.name;
-  }
   const analysis = await analyzeSource(source);
   if (analysis.kind === "none")
     return {
@@ -3077,7 +3139,7 @@ async function importSkill(source, log, options = {}) {
       code: analysis.code || "error.source.unrecognized",
       params: analysis.params
     };
-  if (await pathsOverlap(analysis.source, targetRoot))
+  if (await pathsOverlap(analysis.source, definition.path))
     return {
       ok: false,
       error: "\u5BFC\u5165\u6765\u6E90\u4E0D\u80FD\u4E0E DSH \u6280\u80FD\u76EE\u5F55\u76F8\u540C\u3001\u5305\u542B\u6216\u4F4D\u4E8E\u5176\u4E2D",
@@ -3095,7 +3157,7 @@ async function importSkill(source, log, options = {}) {
     ];
   } else {
     try {
-      candidates = await collectCandidates(source);
+      candidates = await collectLocalSkills(source, definition.key === "dsh");
     } catch (caught) {
       const error = caught;
       return attachCode(
@@ -3113,6 +3175,30 @@ async function importSkill(source, log, options = {}) {
         code: "error.import.emptySource",
         params: { path: source }
       };
+  }
+  if (options.batch != null && typeof options.batch !== "string")
+    return { ok: false, code: "error.batch.invalid", error: "技能组名必须是字符串" };
+  const requestedBatch = options.batch?.trim() || "";
+  let targetRoot = definition.path;
+  let batchName = null;
+  let choice;
+  if (requestedBatch || definition.key === "dsh") {
+    const local = definition.key === "dsh" && options.uploadCollection === void 0;
+    const collection = candidates.length > 1 || local && analysis.kind === "single" && await hasCollectionPeer(analysis.source);
+    if (local && (!requestedBatch || collection)) {
+      choice = await localGroupChoice(definition, candidates[0].source);
+      if (choice.ok === false) return choice;
+    }
+    const group = requestedBatch || choice?.batch || collectionBatchName(options.uploadCollection ?? localCollectionName(analysis));
+    const required = !!requestedBatch || !!choice?.batch || collection;
+    if (required || group && group !== candidates[0].kebab) {
+      const checked = await checkedBatchDirectory(definition, group);
+      if (checked.ok === false && (required || checked.code !== "error.batch.conflict")) return checked;
+      if (required || checked.exists) {
+        targetRoot = checked.path;
+        batchName = checked.name;
+      }
+    }
   }
   const pending = [];
   const conflicts = [];
@@ -3179,6 +3265,10 @@ async function importSkill(source, log, options = {}) {
       }
     }
     if (existing.length) {
+      if (conflict === "overwrite" && await isNamespaceDirectory(linkPath)) {
+        failed.push({ source: c.source, error: `分类目录不能被技能覆盖: ${linkPath}`, code: "error.import.namespace", params: { path: linkPath } });
+        continue;
+      }
       conflicts.push({
         name: c.kebab,
         source: c.source,
@@ -3240,6 +3330,13 @@ async function importSkill(source, log, options = {}) {
     for (const c of conflicts) skipped.push({ name: c.name, source: c.source });
   }
   if (failed.length && imported.length === 0) return failureResult();
+  if (imported.length && choice && requestedBatch && requestedBatch !== choice.batch) {
+    try {
+      await choice.remember(batchName);
+    } catch (error) {
+      failed.push({ source, code: "error.state.invalid", error: `技能已导入，但无法保存技能组选择：${error.message}` });
+    }
+  }
   return { kind: analysis.kind, batch: batchName, imported, skipped, failed };
 }
 function normalizeUploadPath(input) {
@@ -3387,7 +3484,7 @@ async function writeUploadedZip(contentRoot, encoded) {
   }));
   await writeUploadedEntries(contentRoot, entries);
 }
-async function prepareUploadedSource(sessionRoot, input) {
+async function prepareUploadedSource(sessionRoot, input, useGroups) {
   const contentRoot = join(sessionRoot, "content");
   await fs.mkdir(contentRoot, { recursive: true });
   if (input && input.zip !== void 0)
@@ -3395,7 +3492,23 @@ async function prepareUploadedSource(sessionRoot, input) {
   else await writeUploadedEntries(contentRoot, input && input.entries);
   const rootSkill = join(contentRoot, "SKILL.md");
   const rootSkillStat = await lstatOrNull(rootSkill);
-  if (!rootSkillStat || !rootSkillStat.isFile()) return contentRoot;
+  if (!rootSkillStat || !rootSkillStat.isFile()) {
+    if (!useGroups) return { source: contentRoot };
+    // Browser directory uploads include the selected folder in each entry. A
+    // ZIP may instead contain the members directly; never infer from staging.
+    const files = await fs.readdir(contentRoot, { withFileTypes: true });
+    const dirs = files.filter(item => item.isDirectory() && !item.name.startsWith(".") && item.name !== "__MACOSX");
+    const name = typeof input.name === "string" ? input.name.replace(/\.zip$/i, "") : "";
+    let source = contentRoot;
+    let uploadCollection = name;
+    if (dirs.length === 1 && !(await collectCandidates(contentRoot, true)).length) {
+      const wrapper = dirs[0].name;
+      source = join(contentRoot, wrapper);
+      if (wrapper.toLowerCase() !== "skills") uploadCollection = wrapper;
+    }
+    if (input.zip !== void 0) uploadCollection = uploadCollection.replace(/-(main|master)$/i, "");
+    return { source, uploadCollection };
+  }
   const doc = parseSkillDoc(await fs.readFile(rootSkill, "utf8"));
   const fallback = String(input && input.name || "uploaded-skill").replace(/\.zip$/i, "").replace(/^skill\.md$/i, "uploaded-skill");
   const skillName = toKebab(doc.map.name || fallback);
@@ -3410,15 +3523,17 @@ async function prepareUploadedSource(sessionRoot, input) {
   const wrappedRoot = join(batchRoot, skillName);
   await fs.mkdir(batchRoot, { recursive: true });
   await renameWithRetry(contentRoot, wrappedRoot);
-  return batchRoot;
+  return { source: batchRoot, uploadCollection: "" };
 }
 async function importUploadedSkill(input, log, options = {}) {
   const uploadHome = join(managerHomePath(), "uploads");
   const sessionRoot = join(uploadHome, `.upload-${randomUUID()}`);
   try {
     await fs.mkdir(sessionRoot, { recursive: true });
-    const source = await prepareUploadedSource(sessionRoot, input || {});
-    return await importSkill(source, log, options);
+    const useGroups = options.root === void 0 || rootDefinition(options.root)?.key === "dsh";
+    const { source, uploadCollection } = await prepareUploadedSource(sessionRoot, input || {}, useGroups);
+    // Catalog records already have a destination. A ZIP wrapper is not a second source of truth.
+    return await importSkill(source, log, { ...options, uploadCollection: options.destinationResolved ? "" : uploadCollection });
   } catch (caught) {
     const error = caught;
     return uploadError(error);
@@ -3431,10 +3546,14 @@ function yamlString(value) {
 }
 async function createSkill(input, log, options = {}) {
   const requestedRoot = Object.prototype.hasOwnProperty.call(options, "root") ? options.root : rootByKey("dsh");
-  const definition = await checkedWritableRootDefinition(requestedRoot);
+  const definition = await checkedRepositoryRootDefinition(requestedRoot);
   if (definition && definition.ok === false) return definition;
   if (!definition) return readonlyError("create");
-  const root = definition.path;
+  const requestedBatch = typeof options.batch === "string" ? options.batch.trim() : options.batch ?? "";
+  const targetGroup = requestedBatch === "" ? null : await checkedBatchDirectory(definition, requestedBatch);
+  if (targetGroup?.ok === false) return targetGroup;
+  const batch = targetGroup?.name;
+  const root = targetGroup?.path ?? definition.path;
   const requestedName = String(input && input.name || "").trim();
   const name = toKebab(requestedName);
   const description = String(input && input.description || "").trim();
@@ -3487,7 +3606,7 @@ ${body}
     throw error;
   }
   if (log) log("create", `\u521B\u5EFA ${join(target, "SKILL.md")}`);
-  return { name, path: join(target, "SKILL.md"), root: definition.key };
+  return { name, path: join(target, "SKILL.md"), root: definition.key, ...batch ? { batch } : {} };
 }
 async function skillDetail(key, name, options = {}) {
   const scopedRoots = await projectRoots(options.projectCwds);
@@ -3914,6 +4033,7 @@ export {
   browseDirectories,
   checkedBatchDirectory,
   checkedRepositoryRootDefinition,
+  collectionBatchName,
   createCategory,
   createSkill,
   createWorkspaceIndex,

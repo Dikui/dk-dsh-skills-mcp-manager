@@ -266,7 +266,7 @@ function apply(ctx, config) {
       const sources = await repositories.sources();
       for (const root of snapshot.roots) {
         const realRoot = await realpath(root.path).catch(() => root.path);
-        for (const skill of root.skills || []) skill.installSource = sources[installationSourceKey(realRoot, skill.batch ? `${skill.batch}/${skill.name}` : skill.name)] ?? null;
+        for (const skill of root.skills || []) skill.installSource = sources[installationSourceKey(realRoot, skill.name)] ?? null;
       }
     } catch (caught) {
       const error = caught;
@@ -621,7 +621,7 @@ function apply(ctx, config) {
         return createSkill(
           { name: b.name, description: b.description, body: b.body },
           log,
-          { root: target ? target.root : await requestRoot(String(b.root || "dsh"), void 0, req.headers.get("x-dsh-skills-session")) }
+          { batch: b.batch, root: target ? target.root : await requestRoot(String(b.root || "dsh"), void 0, req.headers.get("x-dsh-skills-session")) }
         );
       }, { afterSuccess: afterWrite })
     },
@@ -634,7 +634,7 @@ function apply(ctx, config) {
         return importSkill(String(b.source || ""), log, {
           conflict: b.conflict === "overwrite" ? "overwrite" : "skip",
           dryRun: b.dryRun === true,
-          ...typeof b.batch === "string" && b.batch.trim() ? { batch: b.batch.trim() } : {},
+          batch: b.batch,
           ...target ? { root: target.root } : b.root === "agents" ? { root: await requestRoot("agents", void 0, req.headers.get("x-dsh-skills-session")) } : {}
         });
       }, { afterSuccess: (b) => {
@@ -649,10 +649,13 @@ function apply(ctx, config) {
         if (target && "ok" in target && target.ok === false) return target;
         return importUploadedSkill({ name: b.name, entries: b.entries, zip: b.zip }, log, {
           conflict: b.conflict === "overwrite" ? "overwrite" : "skip",
-          ...typeof b.batch === "string" && b.batch.trim() ? { batch: b.batch.trim() } : {},
+          dryRun: b.dryRun === true,
+          batch: b.batch,
           ...target ? { root: target.root } : b.root === "agents" ? { root: await requestRoot("agents", void 0, req.headers.get("x-dsh-skills-session")) } : {}
         });
-      }, { afterSuccess: afterWrite, maxBytes: MAX_UPLOAD_BODY_BYTES })
+      }, { afterSuccess: (b) => {
+        if (b.dryRun !== true) afterWrite();
+      }, maxBytes: MAX_UPLOAD_BODY_BYTES })
     }
   ];
   ctx.effect(() => {
