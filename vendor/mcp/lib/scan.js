@@ -42,6 +42,10 @@ function readLocation(store, client, location) {
   for (const [name, entry] of Object.entries(raw ?? {})) {
     if (!entry || typeof entry !== 'object') continue;
     const dialect = { ...client.dialect };
+    if (client.id === 'codex' && entry.http_headers) {
+      entry.headers = entry.http_headers;
+      delete entry.http_headers;
+    }
     // Gemini/Qwen: `httpUrl` means streamable HTTP, `url` means SSE. Decode both.
     if (client.id === 'gemini' || client.id === 'qwen') {
       if (typeof entry.httpUrl === 'string' && entry.httpUrl) dialect.urlKey = 'httpUrl';
@@ -268,7 +272,7 @@ export function scanAll({ store, configEditor, projectRoots = [], reveal = false
           sources.push({
             id: `${client.id}:${target.scope}:${target.path}`,
             clientId: client.id,
-            clientLabel: client.label,
+            clientLabel: target.label ?? client.label,
             scope: target.scope,
             path: target.path,
             format: client.format,

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -8,7 +8,8 @@ import { after, test } from 'node:test';
 const home = await mkdtemp(join(tmpdir(), 'dsh-mcp-route-'));
 // Client paths capture homedir() at import time. Never scan the developer's configs.
 const roots = ['HOME', 'USERPROFILE', 'APPDATA', 'XDG_CONFIG_HOME', 'COPILOT_HOME', 'DSH_HOME'];
-const saved = Object.fromEntries([...roots, 'DSH_PROFILE', 'DSH_PROFILE_DIR'].map(key => [key, process.env[key]]));
+const saved = Object.fromEntries([...roots, 'CODEX_HOME', 'DSH_PROFILE', 'DSH_PROFILE_DIR'].map(key => [key, process.env[key]]));
+delete process.env.CODEX_HOME;
 for (const key of roots) process.env[key] = home;
 delete process.env.DSH_PROFILE_DIR;
 delete process.env.DSH_PROFILE;
@@ -88,6 +89,49 @@ test('MCP only mounts authenticated routes and releases them on unload', async (
 });
 
 const headers = { 'content-type': 'application/json', 'x-dsh-mcp-manager': '1' };
+// Regression: external MCP clients were missing from the settings scan.
+test('settings list Codex TOML servers read-only without revealing HTTP credentials', async t => {
+  const dir = join(home, '.codex');
+  await mkdir(dir);
+  await writeFile(join(dir, 'config.toml'), `[mcp_servers.local]
+command = "example"
+enabled = false
+[mcp_servers.remote]
+url = "https://example.invalid"
+[mcp_servers.remote.http_headers]
+Authorization = "Bearer synthetic-secret"
+`);
+  const manager = mount();
+  t.after(manager.dispose);
+  const { data } = await (await manager.call('state')).json();
+  const source = data.sources.find(s => s.clientId === 'codex');
+  assert.equal(source?.readOnly, true);
+  assert.deepEqual(source.servers.map(s => [s.name, s.transport, s.enabled]),
+    [['local', 'stdio', false], ['remote', 'http-stream', true]]);
+  assert.ok(source.servers[1].server.headers.Authorization);
+  assert.ok(!JSON.stringify(data).includes('synthetic-secret'));
+});
+
+test('settings keep Antigravity global, legacy and plugin sources separate', async t => {
+  const manager = mount();
+  t.after(manager.dispose);
+  const scan = async () => (await (await manager.call('state')).json()).data.sources
+    .filter(s => s.clientId === 'antigravity');
+  assert.deepEqual(await scan(), []);
+  for (const folder of ['config', 'antigravity', 'config/plugins/demo']) {
+    const dir = join(home, '.gemini', folder);
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'mcp_config.json'), JSON.stringify({
+      mcpServers: { sample: { serverUrl: 'https://example.invalid' } },
+    }));
+  }
+  const sources = await scan();
+  assert.equal(sources.length, 3);
+  assert.equal(new Set(sources.map(s => s.path)).size, 3);
+  assert.ok(sources.every(s => s.readOnly && s.servers[0].transport === 'http-stream'));
+  assert.match(sources.find(s => s.path.includes('demo')).clientLabel.en, /demo/);
+});
+
 test('MCP actions reject unguarded, malformed and oversized writes before dispatch', async () => {
   const manager = mount();
   for (const path of ['scan','probe','apply','add','remove','sync','snippet','reveal','toggle','restore','retry','history']) {

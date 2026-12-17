@@ -13,6 +13,7 @@
  * target cannot represent instead of silently dropping the field.
  */
 
+import { readdirSync } from 'node:fs';
 import { homedir, platform as osPlatform } from 'node:os';
 import { join } from 'node:path';
 
@@ -50,6 +51,27 @@ function zedConfig(...parts) {
 }
 
 const STDIO_CAPS = { enabled: true, autoApprove: false, timeoutMs: false, envFile: false, oauth: false, projectScope: false };
+
+function antigravityPaths() {
+  const root = join(HOME, '.gemini');
+  const plugins = join(root, 'config', 'plugins');
+  const paths = [
+    { scope: 'global', path: join(root, 'config', 'mcp_config.json') },
+    { scope: 'global', path: join(root, 'antigravity', 'mcp_config.json'),
+      label: { en: 'Antigravity (legacy)', zh: 'Antigravity（旧版）' } },
+  ];
+  // Optional plugin directories can appear between refreshes.
+  let entries;
+  try { entries = readdirSync(plugins, { withFileTypes: true }); }
+  catch { return paths; }
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const label = `Antigravity · ${entry.name}`;
+    paths.push({ scope: 'global', path: join(plugins, entry.name, 'mcp_config.json'),
+      label: { en: label, zh: label } });
+  }
+  return paths;
+}
 
 /** Transport→type spellings per family, both directions. */
 const TYPE = {
@@ -304,6 +326,28 @@ export const CLIENTS = [
     paths: () => [{ scope: 'global', path: join(HOME, '.continue', 'config.yaml') }],
   },
   {
+    id: 'codex',
+    label: { en: 'Codex', zh: 'Codex' },
+    order: 81,
+    format: 'toml',
+    containerKey: 'mcp_servers',
+    dialect: TYPE.plain,
+    caps: { ...STDIO_CAPS },
+    readOnly: true,
+    paths: () => [{ scope: 'global', path: join(process.env.CODEX_HOME || join(HOME, '.codex'), 'config.toml') }],
+  },
+  {
+    id: 'antigravity',
+    label: { en: 'Antigravity', zh: 'Antigravity' },
+    order: 82,
+    format: 'json',
+    containerKey: 'mcpServers',
+    dialect: TYPE.plain,
+    caps: { ...STDIO_CAPS },
+    readOnly: true,
+    paths: antigravityPaths,
+  },
+  {
     id: 'dsh',
     label: { en: 'DeepSeek Harness', zh: 'DeepSeek Harness' },
     order: 5,
@@ -328,7 +372,7 @@ export function resolveClientPaths(client, workspaceRoot) {
       out.push({ scope: location.scope, path: join(workspaceRoot, location.path), relative: location.path });
       continue;
     }
-    out.push({ scope: location.scope, path: location.path });
+    out.push(location);
   }
   return out;
 }
