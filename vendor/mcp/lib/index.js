@@ -5,10 +5,6 @@
  *   1. serve the matrix, diff, probe, history and mutation routes the settings
  *      page calls;
  *   2. keep every write guarded, backed up, and recorded in the ledger.
- *
- * The plugin is dormant rather than broken in profiles without `webServer` or
- * `tools`: those are optional injection points, and the scan still works with
- * nothing but a filesystem.
  */
 
 import { join } from 'node:path';
@@ -25,25 +21,17 @@ import { mcpEntries } from './dsh.js';
 
 export const name = 'mcp-manager';
 
-/*
- * `connection` carries the composition's trust fence for `/api`. The route
- * below registers a longer prefix, which the host dispatches before that
- * channel, so the fence would never run for it without this dependency.
- */
-export const inject = ['webServer', 'tools', 'configEditor', 'workspaceRegistry', 'connection'];
+export const inject = ['tools', 'configEditor', 'workspaceRegistry', 'connection'];
 
 const ROUTE = '/api/dsh-mcp-manager';
 
-function json(res, status, payload) {
-  if (!res || res.writableEnded) return;
-  const body = JSON.stringify(payload ?? null);
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(body), 'cache-control': 'no-store' });
-  res.end(body);
+function json(status, payload) {
+  return Response.json(payload, { status, headers: { 'cache-control': 'no-store' } });
 }
 
-function errorJson(res, error) {
+function errorJson(error) {
   const status = Number.isInteger(error?.statusCode) ? error.statusCode : 500;
-  json(res, status, {
+  return json(status, {
     ok: false,
     ...(typeof error?.code === 'string' ? { code: error.code } : {}),
     error: String(error?.message ?? error),
@@ -87,41 +75,10 @@ function statusFor(result) {
   return 400;
 }
 
-/**
- * Apply the composition's own trust fence to one request on this route.
- *
- * The host dispatches the longest matching prefix first, so `/api/dsh-mcp-manager`
- * pre-empts the `/api` channel that would otherwise apply the Host fence and
- * browser authentication. Delegating to `connection.requestRejection` applies
- * that same gate here — loopback, the listener's bind address and
- * `trustedHosts`, the cross-site/Origin fences, and the login cookie — instead
- * of duplicating it: the hand-written loopback-only check this replaced refused
- * the very bind address the host accepts (an unreachable page from the LAN) and
- * left the route readable without a session.
- *
- * A missing service fails closed: this route must never be the one path that
- * serves without authentication.
- *
- * @returns the refusal to send, or null when the request may continue.
- */
-function refusal(ctx, req) {
-  const connection = typeof ctx.get === 'function' ? ctx.get('connection') : undefined;
-  if (!connection || typeof connection.requestRejection !== 'function') {
-    return { status: 503, code: 'error.proto.unavailable', error: 'connection service unavailable' };
-  }
-  const status = connection.requestRejection({ headers: req.headers });
-  if (status === 401) return { status, code: 'error.proto.unauthorized', error: 'unauthorized' };
-  if (status === 403) return { status, code: 'error.proto.forbidden', error: 'forbidden host or origin' };
-  if (status !== undefined && status !== null) {
-    return { status: 503, code: 'error.proto.unavailable', error: 'connection service unavailable' };
-  }
-  return null;
-}
-
 async function readBody(req) {
   const chunks = [];
   let size = 0;
-  for await (const chunk of req) {
+  for await (const chunk of req.body ?? []) {
     size += chunk.length;
     if (size > 2 * 1024 * 1024) throw Object.assign(new Error('request body too large'), { statusCode: 413 });
     chunks.push(chunk);
@@ -590,78 +547,53 @@ export function apply(ctx, config = {}) {
     };
   }
 
-  const dispatch = async (action, body = {}) => {
-    switch (action) {
-      case 'scan': return opScan(body);
-      case 'probe': return opProbe(body);
-      case 'apply': return opApply(body);
-      case 'add': return opAdd(body);
-      case 'remove': return opRemove(body);
-      case 'sync': return opSync(body);
-      case 'snippet': return opSnippet(body);
-      case 'reveal': return opReveal(body);
-      case 'toggle': return opToggle(body);
-      case 'restore': return opRestore(body);
-      case 'retry': return opRetry(body);
-      case 'history': return { ok: true, writes: store.recentWrites(100), backups: store.listBackups(100) };
-      default: return { ok: false, code: 'error.action.unknown', error: `unknown action ${action}` };
-    }
+  const actions = {
+    scan: opScan, probe: opProbe, apply: opApply, add: opAdd,
+    remove: opRemove, sync: opSync, snippet: opSnippet, reveal: opReveal,
+    toggle: opToggle, restore: opRestore, retry: opRetry,
+    history: () => ({ ok: true, writes: store.recentWrites(100), backups: store.listBackups(100) }),
   };
 
   /* --------------------------------------------------------------- routes -- */
 
-  const webServer = typeof ctx.get === 'function' ? ctx.get('webServer') : undefined;
-  if (webServer && typeof webServer.register === 'function') {
-    ctx.effect(() => webServer.register({
-      kind: 'prefix',
-      path: ROUTE,
-      handler: async (req, res) => {
+  // Stay inside the authenticated /api channel. Never mount a raw prefix fallback.
+  const registry = ctx.connection?.fetch;
+  if (!registry?.register) {
+    ctx.logger?.warn?.('MCP Manager routes require authenticated connection.fetch');
+    return;
+  }
+  const reads = {
+    state: req => opScan({ reveal: new URL(req.url).searchParams.get('reveal') === '1' }),
+    clients: () => ({ clients: CLIENTS }),
+    history: actions.history,
+  };
+  for (const action of new Set([...Object.keys(reads), ...Object.keys(actions)])) {
+    const read = reads[action];
+    const post = actions[action];
+    ctx.effect(() => registry.register({
+      path: `${ROUTE}/${action}`,
+      methods: [...(read ? ['GET', 'HEAD'] : []), ...(post ? ['POST'] : [])],
+      requestBody: post ? 'streaming' : 'buffered',
+      async fetch(req) {
         try {
-          const refused = refusal(ctx, req);
-          if (refused) { json(res, refused.status, { ok: false, code: refused.code, error: refused.error }); return; }
-          const url = new URL(req.url ?? '/', 'http://localhost');
-          const path = url.pathname.replace(/\/+$/, '');
-          if (req.method === 'GET' || req.method === 'HEAD') {
-            if (path === `${ROUTE}/state`) {
-              const state = await opScan({ reveal: url.searchParams.get('reveal') === '1' });
-              json(res, 200, { ok: true, data: state });
-              return;
-            }
-            if (path === `${ROUTE}/clients`) {
-              json(res, 200, { ok: true, data: { clients: CLIENTS } });
-              return;
-            }
-            if (path === `${ROUTE}/history`) {
-              json(res, 200, { ok: true, data: { writes: store.recentWrites(100), backups: store.listBackups(100) } });
-              return;
-            }
-            json(res, 404, { ok: false, code: 'error.route.missing', error: `no route ${path}` });
-            return;
+          if (req.method !== 'POST') {
+            const response = json(200, { ok: true, data: await read(req) });
+            return req.method === 'HEAD' ? new Response(null, { headers: response.headers }) : response;
           }
-          if (req.method !== 'POST') { json(res, 405, { ok: false, code: 'error.method', error: 'method not allowed' }); return; }
-          const contentType = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
-          if (contentType !== 'application/json') { json(res, 415, { ok: false, code: 'error.proto.contentType', error: 'content-type must be application/json' }); return; }
-          /*
-           * A custom header cannot be set by a cross-site form or a plain
-           * <script>/<img> request, so requiring it (on top of the JSON
-           * content-type and the host trust fence) is what makes a mutation
-           * unreachable without our own page or an explicit caller. Checked
-           * before the body is read so a refusal costs nothing.
-           */
-          if (String(req.headers['x-dsh-mcp-manager'] ?? '') !== '1') {
-            json(res, 403, { ok: false, code: 'error.proto.guard', error: 'missing x-dsh-mcp-manager: 1 header' });
-            return;
+          const type = req.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+          if (type !== 'application/json') {
+            return json(415, { ok: false, code: 'error.proto.contentType', error: 'expected application/json' });
           }
-          const body = await readBody(req);
-          const action = path.startsWith(`${ROUTE}/`) ? path.slice(ROUTE.length + 1) : '';
-          const result = await dispatch(action, body);
-          const failed = result && result.ok === false;
-          json(res, failed ? statusFor(result) : 200, failed ? result : { ok: true, data: result });
+          if (req.headers.get('x-dsh-mcp-manager') !== '1') {
+            return json(403, { ok: false, code: 'error.proto.guard', error: 'missing x-dsh-mcp-manager: 1 header' });
+          }
+          const result = await post(await readBody(req));
+          return result?.ok === false ? json(statusFor(result), result) : json(200, { ok: true, data: result });
         } catch (error) {
-          errorJson(res, error);
+          return errorJson(error);
         }
       },
-    }), 'mcp-manager routes');
+    }));
   }
 }
 
