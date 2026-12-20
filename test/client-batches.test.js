@@ -3,21 +3,31 @@ import { test } from 'node:test';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
-test('each source shows its own skills immediately below its header without repeated badges', async () => {
+test('sources expand independently and show flat skills without repeated badges', async () => {
   const ui = await settings({ extraRoots: [{ key: 'agents', path: '/agents', skills: [{ name: 'solo', categoryId: 'cat' }] },
     { key: 'codex', path: '/codex', overridden: true, skills: [] }] });
+  const toggles = () => ui.controls.filter(c => c.className === 'dssm-source-toggle');
+  const states = () => toggles().map(c => c['aria-expanded']);
+  assert.deepEqual(states(), [false, false, false]);
+  await ui.act(() => toggles()[0].onClick());
+  assert.deepEqual(states(), [true, false, false]);
+  await ui.act(() => toggles()[1].onClick());
   const sections = ui.controls.filter(c => c.className === 'dssm-source');
   assert.deepEqual(sections.map(c => c['data-source-key']), ['dsh', 'agents', 'codex']);
   for (const section of sections) assert.equal(section.children[0].className, 'dssm-source-head');
   assert.deepEqual(sections.map(c => Array.from(c.children[1]?.children[0].children[0] ?? [], row => row.key)),
     [['dsh:tools/alpha'], ['agents:solo'], []]);
   assert.ok(!ui.controls.some(c => c.className === 'dssm-prov-badge'));
-  assert.ok(!ui.controls.some(c => ['dssm-source-toggle', 'dssm-cat-main'].includes(c.className)));
+  assert.ok(!ui.controls.some(c => c.className === 'dssm-cat-main'));
+  await ui.act(() => toggles()[0].onClick());
+  assert.deepEqual(states(), [false, true, false]);
+  assert.deepEqual(Array.from(ui.find('dssm-skill-list').children[0], row => row.key), ['agents:solo']);
   assert.ok(!ui.controls.some(c => c.options?.some(option => option.value?.startsWith('group:'))));
 });
 
 test('directory toggle remains accessible from a flat skill row', async () => {
   const ui = await settings();
+  await ui.click('dssm-source-toggle');
   const menu = ui.find('btn.more');
   assert.ok(menu.options.some(option => option.value === 'toggle-batch'));
   await ui.act(() => menu.onChange('toggle-batch'));
@@ -206,6 +216,7 @@ test('changing to Agents hides and discards the DSH group', async () => {
 
 test('local install preselects the clicked group and defaults to no group from the root', async () => {
   const ui = await settings();
+  await ui.click('dssm-source-toggle');
   const fields = () => ui.controls.filter(c => c.component === 'input');
   const submit = async source => {
     await ui.act(() => fields()[1].onChange({ target: { value: source } }));
@@ -272,6 +283,7 @@ const installed = { installedRoot: 'dsh', batch: 'tools', tracked: true, canUnin
 
 test('manage update finds a grouped skill by its repository name', async () => {
   const ui = await settings({ copies: [installed] });
+  await ui.click('dssm-source-toggle');
   await ui.act(() => ui.find('btn.more').onChange('update'));
   await ui.click('repo.review');
   assert.equal(ui.requests.at(-1).body.batch, 'tools');
