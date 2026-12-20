@@ -421,8 +421,6 @@ async function fetchGitRepository(repo, destinationDir, options = {}) {
       if (bytes > maxBytes) throw failure("\u4ED3\u5E93\u8D85\u8FC7\u5927\u5C0F\u9650\u5236", "error.repo.tooLarge", { limit: maxBytes, actual: bytes });
     }
     const paths = await listTreePaths(destinationDir, "FETCH_HEAD", remainingTimeout());
-    // Sparse checkout can hide the other members of a selected collection.
-    const hasCollection = paths.filter((path) => path === "SKILL.md" || path.endsWith(SKILL_DOC_SUFFIX)).length > 1;
     const patterns = skillCheckoutPatterns(paths, repo.subdirectory);
     if (patterns) {
       try {
@@ -444,7 +442,7 @@ async function fetchGitRepository(repo, destinationDir, options = {}) {
     if (totalSize > maxBytes) {
       throw failure("\u4ED3\u5E93\u8D85\u8FC7\u5927\u5C0F\u9650\u5236", "error.repo.tooLarge", { limit: maxBytes, actual: totalSize });
     }
-    return { commit, hasCollection };
+    return { commit };
   } catch (err) {
     await rmWithRetry(destinationDir).catch(() => void 0);
     throw err;

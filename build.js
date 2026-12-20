@@ -59,11 +59,10 @@ const picker = 'function rs({react:r,SourceSelect:e,translateError:m}){';
 replaceOnce(picker, `function rs(options){
   const h=options.react.createElement, Picker=basePicker(options);
   return function GroupDestination(props){
-    const {value,disabled,onChange,t,groupRequired}=props;
+    const {value,disabled,onChange,t}=props;
     const zh=t("format.locale")==="zh-CN";
-    const label=groupRequired?(zh?"技能组（必填）":"Skill group (required)"):(zh?"技能组（可选）":"Skill group (optional)");
-    const hint=groupRequired?(zh?"所选文件没有共同目录，请指定技能组。":"These files have no common folder. Enter a skill group."):
-      (zh?"留空时，技能集合自动分组，独立技能安装到根目录。":"Leave blank to group collections automatically and install standalone skills at the root.");
+    const label=zh?"技能组（可选）":"Skill group (optional)";
+    const hint=zh?"留空时安装到根目录。":"Leave blank to install at the root.";
     function change(patch){
       if(disabled)return;
       const next={...value,...patch};
@@ -74,7 +73,7 @@ replaceOnce(picker, `function rs(options){
       h(Picker,{...props,onChange:change}),
       value.scope==="user"&&value.location==="dsh"?h("label",{className:"dssm-field"},
         h("span",{className:"dssm-label"},label),
-        h("input",{type:"text",disabled,required:groupRequired,value:value.batch||"",placeholder:groupRequired?"":zh?"留空自动选择":"Automatic if blank",
+        h("input",{type:"text",disabled,value:value.batch||"",placeholder:zh?"根目录":"Root directory",
           onChange:event=>change({batch:event.target.value}),
           style:{width:"100%",padding:"8px 10px",borderRadius:"8px",border:"1px solid var(--dsw-alias-border-l2)",background:"var(--dsw-alias-bg-layer-1)",color:"inherit"}}),
         h("span",{className:"dssm-note"},hint)):null);
@@ -91,13 +90,6 @@ if(m||e.length>1&&e.every(file=>/\.md$/i.test(Sr(file))&&!/^skill\.md$/i.test(Sr
 replaceOnce('kind:"folder",name:Sr(e[0]).split("/")[0]', 'kind:"folder",name:folder');
 replaceOnce(String.raw`/(^|\/)skill\.md$/i.test(Sr(M))`, String.raw`/\.md$/i.test(Sr(M))`);
 replaceOnce('type:"file",accept:".zip,.md"', 'type:"file",multiple:true,accept:".zip,.md"');
-replaceOnce('function $a(){!ke||!Wt(Je,ve,nt)||Es(ke)', `function needsUploadGroup(){
-  return ke?.kind==="folder"&&!ke.name&&Je.scope==="user"&&Je.location==="dsh";
-}
-function uploadReady(){return ke&&Wt(Je,ve,nt)&&(!needsUploadGroup()||!!Je.batch?.trim())}
-function $a(){!uploadReady()||Es(ke)`);
-replaceOnce('k||!ke||!Wt(Je,ve,nt)', 'k||!uploadReady()');
-replaceOnce('o(No,{t:e,value:Je,disabled:k', 'o(No,{t:e,value:Je,groupRequired:needsUploadGroup(),disabled:k');
 replaceOnce('e("upload.drop.copy")', 'e("format.locale")==="zh-CN"?"支持 ZIP、技能文件夹、单个 SKILL.md 或多个 Markdown 技能":"Supports ZIP, skill folders, a single SKILL.md, or multiple Markdown skills"');
 replaceOnce('e("upload.requirement.skill")', 'e("format.locale")==="zh-CN"?"请选择技能包或 Markdown 技能。独立 .md 文件的开头须含 name 和 description 元数据。":"Select skill folders or Markdown skills. Standalone .md files must start with name and description in frontmatter."');
 

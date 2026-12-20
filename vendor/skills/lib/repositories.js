@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import { join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import { managerHomePath, resolveWorkspaceTarget, repositoryDestinations, trashRootPath, listTrash, restoreTrash as restoreSkillTrash, permanentlyDeleteTrash, parseSkillDoc, importUploadedSkill, deleteSkill, isSafeDeleteFailure, setSkillEnabled, readManagerState, state, createWorkspaceIndex, checkedBatchDirectory, moveSkill as moveSkillCore, collectionBatchName } from "./core.js";
+import { managerHomePath, resolveWorkspaceTarget, repositoryDestinations, trashRootPath, listTrash, restoreTrash as restoreSkillTrash, permanentlyDeleteTrash, parseSkillDoc, importUploadedSkill, deleteSkill, isSafeDeleteFailure, setSkillEnabled, readManagerState, state, createWorkspaceIndex, checkedBatchDirectory, moveSkill as moveSkillCore } from "./core.js";
 import { createRepositoryUpdater, fileIndex, signature, readSkillTree, repositoryInstallRoot, recordInstallRoot, selectInstallRecord } from "./repository-updates.js";
 import { parseGitUrl, fetchGitRepository, probeGitRemote } from "./repository-git.js";
 const STATE_LIMIT = 16 << 20;
@@ -32,55 +32,6 @@ function splitSkillName(name) {
   const slash = name.indexOf("/");
   if (slash <= 0 || name.indexOf("/", slash + 1) !== -1) return { name };
   return { batch: name.slice(0, slash), name: name.slice(slash + 1) };
-}
-// A publisher alone is not a collection. skills.sh supplies owner/repo/skill;
-// ClawHub supplies only owner/slug, so it needs an explicit group.
-function catalogBatch(location, id, name, data) {
-  if (location.batch || location.root !== "dsh" || location.workspace !== void 0) return location.batch;
-  if (!id.startsWith("skillsh:")) return "";
-  const [owner, repo, slug] = id.slice("skillsh:".length).split("/");
-  if (!slug) return "";
-  const previous = existingBatch(data, { owner, name: repo });
-  if (previous) return previous;
-  const batch = collectionBatchName(repo.toLowerCase());
-  if (!batch) throw failure("无法推导技能组，请指定组名", "error.batch.invalid");
-  return batch === collectionBatchName(slug.toLowerCase()) || batch === collectionBatchName(name) ? "" : batch;
-}
-// Only GitHub shorthand and the conventional skills/ tree identify the same
-// collection as skills.sh. Do not merge local paths, other hosts or sub-packs.
-function githubCollection(source) {
-  if (!source || source.url || source.subdirectory && source.subdirectory !== "skills") return "";
-  return `skillsh:${source.owner}/${source.name}/`.toLowerCase();
-}
-function existingBatch(data, repo) {
-  const prefix = githubCollection(repo);
-  const groups = new Set();
-  function include(record) {
-    if (record.batch && record.complete !== false && !record.trashId && record.root === "dsh" && record.workspace === void 0) groups.add(record.batch);
-  }
-  for (const record of data.installs) {
-    if (record.id === repo.id || prefix && githubCollection(record.source) === prefix) include(record);
-  }
-  if (prefix) for (const record of data.catalogInstalls || []) {
-    if (typeof record !== "string" && record.id.toLowerCase().startsWith(prefix)) include(record);
-  }
-  return groups.size === 1 ? [...groups][0] : "";
-}
-function repositoryBatch(root, requested, repo, data) {
-  if (normalizeBatch(requested) || root.key !== "dsh" || root.projectRoot !== void 0) return requested;
-  const previous = existingBatch(data, repo);
-  if (previous) return previous;
-  if (!repo.hasCollection && repo.skills.filter((skill) => skill.valid).length < 2) return "";
-  // A selected skill is not itself a group. For e.g. unity/skills/rotate
-  // use the selected collection, skipping the conventional skills directory.
-  const parts = repo.subdirectory ? repo.subdirectory.split("/") : [];
-  if (parts.length && repo.skills.some((skill) => skill.path === repo.subdirectory)) parts.pop();
-  if (parts.at(-1)?.toLowerCase() === "skills") parts.pop();
-  const local = repo.url && /^(?:\/|[a-z]:[\\/])/i.test(repo.url);
-  const base = local && repo.name === "skills" ? repo.url.replace(/\\/g, "/").split("/").filter(Boolean).at(-2) : repo.name;
-  const batch = collectionBatchName(parts.at(-1) || base);
-  if (!batch) throw failure("无法推导技能组，请指定组名", "error.batch.invalid");
-  return batch;
 }
 async function checkedInstallBatch(root, batch, { create = true } = {}) {
   const name = normalizeBatch(batch);
@@ -389,7 +340,7 @@ function createRepositoryManager({
         valid: parsed.hasFrontmatter && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(name) && name.length <= 100 && !!description
       });
     }
-    return { skills, hasCollection: manifests.length > 1 };
+    return { skills };
   }
   async function matches(record, fingerprint = signature(record.files), registered = registeredWorkspaces?.(), indexed) {
     try {
@@ -662,7 +613,7 @@ function createRepositoryManager({
       const location = await catalogLocation(target);
       const root = await recordInstallRoot(location, requestIndex().registered, await indexedFor(location));
       const data = await read();
-      const batch = await checkedInstallBatch(root, catalogBatch(location, id, pack.name, data));
+      const batch = await checkedInstallBatch(root, location.batch);
       if (batch) location.batch = batch;
       else delete location.batch;
       const previousCatalog = data.catalogInstalls;
@@ -672,7 +623,6 @@ function createRepositoryManager({
       const imported = await importUploadedSkill(pack, log, {
         conflict: "skip",
         root,
-        destinationResolved: true,
         ...batch ? { batch } : {},
         beforeImport: async (pending, conflicts, failed) => {
           const legacy = (data.catalogInstalls || []).some((record) => typeof record === "string" ? record === id : record.id === id && !record.root);
@@ -859,7 +809,6 @@ function createRepositoryManager({
         const res = await fetchRepo(repo, stageDir, { maxBytes: maxRepositoryBytes, maxTransientBytes, timeoutMs: gitTimeoutMs });
         commit = res.commit;
         scan = await scanSkillsFromDirectory(stageDir, repo.subdirectory, repo.name);
-        if (res.hasCollection) scan.hasCollection = true;
       } catch (caught) {
         const error = caught;
         scanError = { code: error.code || "error.repo.invalid", error: error.message };
@@ -1008,7 +957,7 @@ function createRepositoryManager({
           const repo = repository(data, id);
           const skill = repo.skills.find((s) => s.path === path);
           if (!skill || !skill.valid) throw failure("\u6280\u80FD\u4E0D\u5B58\u5728\u6216\u683C\u5F0F\u65E0\u6548");
-          const batch = requestedBatch || await checkedInstallBatch(root, repositoryBatch(root, "", repo, data));
+          const batch = requestedBatch;
           const target = { batch, name: skill.name };
           const lowered = recordSkillName(target).toLowerCase();
           if (taken.has(lowered) || await fs.stat(recordSkillPath(root, target)).then(() => true, () => false)) throw failure("\u540C\u540D\u6280\u80FD\u5DF2\u5B58\u5728\uFF0C\u4E0D\u4F1A\u8986\u76D6\u672C\u5730\u6587\u4EF6", "error.repo.conflict");
@@ -1138,7 +1087,7 @@ function createRepositoryManager({
       const data = await read(), repo = repository(data, id);
       const skill = repo.skills.find((s) => s.path === path);
       if (!skill || !skill.valid) throw failure("\u6280\u80FD\u4E0D\u5B58\u5728\u6216\u683C\u5F0F\u65E0\u6548");
-      const batch = await checkedInstallBatch(root, repositoryBatch(root, requestedBatch, repo, data));
+      const batch = await checkedInstallBatch(root, requestedBatch);
       const lowered = skill.name.toLowerCase();
       if (batch) {
         if (await fs.stat(recordSkillPath(root, { batch, name: skill.name })).then(() => true, () => false)) throw failure("\u540C\u540D\u6280\u80FD\u5DF2\u5B58\u5728\uFF0C\u4E0D\u4F1A\u8986\u76D6\u672C\u5730\u6587\u4EF6", "error.repo.conflict");

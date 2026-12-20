@@ -6,7 +6,6 @@ import { test } from 'node:test';
 import { zipSync } from 'fflate';
 import { createSkill, importSkill, importUploadedSkill, reloadRootPathOverrides, userRoots } from '../vendor/skills/lib/core.js';
 
-// Local installs must use the same one-level groups shown by the DSH skills list.
 async function fixture(t) {
   const tmp = await realpath(tmpdir());
   const home = await mkdtemp(join(tmp, 'dsh-import-groups-'));
@@ -35,23 +34,23 @@ async function member(dir, name) {
   await writeFile(join(dir, name, 'SKILL.md'), doc(name));
 }
 
-test('preview and install put a local collection under its own normalized name', async t => {
+test('preview and install leave local collections at the root', async t => {
   const { home, root } = await fixture(t);
   const source = join(home, 'My Tools');
   await member(source, 'alpha');
   await writeFile(join(source, 'beta.md'), doc('beta'));
   const plan = await importSkill(source, undefined, { dryRun: true, batch: '' });
-  assert.equal(plan.batch, 'my-tools');
-  assert.deepEqual(plan.pending.map(p => p.dest).sort(), [join(root, 'my-tools/alpha'), join(root, 'my-tools/beta.md')]);
+  assert.equal(plan.batch, null);
+  assert.deepEqual(plan.pending.map(p => p.dest).sort(), [join(root, 'alpha'), join(root, 'beta.md')]);
   await assert.rejects(stat(root), { code: 'ENOENT' });
   const result = await importSkill(source);
-  assert.equal(result.batch, 'my-tools');
-  assert.equal(await readFile(join(root, 'my-tools/alpha/SKILL.md'), 'utf8'), doc('alpha'));
-  assert.equal(await readFile(join(root, 'my-tools/beta.md'), 'utf8'), doc('beta'));
+  assert.equal(result.batch, null);
+  assert.equal(await readFile(join(root, 'alpha/SKILL.md'), 'utf8'), doc('alpha'));
+  assert.equal(await readFile(join(root, 'beta.md'), 'utf8'), doc('beta'));
   assert.equal((await importSkill(source)).skipped.length, 2);
 });
 
-test('a repository skills folder and later single members share the repository group', async t => {
+test('repository folders and later single members default to the root', async t => {
   const { home, root } = await fixture(t);
   const repo = join(home, 'Gungnir');
   const skills = join(repo, 'skills');
@@ -59,19 +58,19 @@ test('a repository skills folder and later single members share the repository g
   await member(skills, 'beta');
   await writeFile(join(repo, 'README.md'), 'documentation');
   const plan = await importSkill(repo, undefined, { dryRun: true });
-  assert.equal(plan.batch, 'gungnir');
+  assert.equal(plan.batch, null);
   assert.deepEqual(plan.pending.map(p => p.name).sort(), ['alpha', 'beta']);
-  assert.equal((await importSkill(skills)).batch, 'gungnir');
+  assert.equal((await importSkill(skills)).batch, null);
   await member(skills, 'gamma');
   const file = join(skills, 'gamma/SKILL.md');
-  assert.equal((await importSkill(file)).batch, 'gungnir');
-  assert.equal(await readFile(join(root, 'gungnir/gamma/SKILL.md'), 'utf8'), doc('gamma'));
+  assert.equal((await importSkill(file)).batch, null);
+  assert.equal(await readFile(join(root, 'gamma/SKILL.md'), 'utf8'), doc('gamma'));
   const override = await importSkill(file, undefined, { batch: 'custom' });
   assert.equal(override.batch, 'custom');
   assert.equal(await readFile(join(root, 'custom/gamma/SKILL.md'), 'utf8'), doc('gamma'));
 });
 
-test('a directly selected first member belongs to the named collection when it has a peer', async t => {
+test('having peers does not change a selected skill destination', async t => {
   const { home, root } = await fixture(t);
   const skills = join(home, 'Gungnir/skills');
   await member(skills, 'alpha');
@@ -80,14 +79,14 @@ test('a directly selected first member belongs to the named collection when it h
   assert.equal(single.batch, null);
   await member(skills, 'beta');
   const plan = await importSkill(memberPath, undefined, { dryRun: true });
-  assert.equal(plan.batch, 'gungnir');
+  assert.equal(plan.batch, null);
   const installed = await importSkill(join(memberPath, 'SKILL.md'));
-  assert.equal(installed.batch, 'gungnir');
-  assert.equal(await readFile(join(root, 'gungnir/alpha/SKILL.md'), 'utf8'), doc('alpha'));
-  await assert.rejects(stat(join(root, 'gungnir/beta')), { code: 'ENOENT' });
+  assert.equal(installed.batch, null);
+  assert.equal(await readFile(join(root, 'alpha/SKILL.md'), 'utf8'), doc('alpha'));
+  await assert.rejects(stat(join(root, 'beta')), { code: 'ENOENT' });
 });
 
-test('a flat Markdown member recognizes a sibling skill but not a README', async t => {
+test('a Markdown member stays flat with a sibling skill and README', async t => {
   const { home, root } = await fixture(t);
   const dir = join(home, 'Toolkit/skills');
   await mkdir(dir, { recursive: true });
@@ -96,11 +95,11 @@ test('a flat Markdown member recognizes a sibling skill but not a README', async
   await writeFile(join(dir, 'README.md'), '# Documentation');
   assert.equal((await importSkill(first, undefined, { dryRun: true })).batch, null);
   await writeFile(join(dir, 'beta.md'), doc('beta'));
-  assert.equal((await importSkill(first)).batch, 'toolkit');
-  assert.equal(await readFile(join(root, 'toolkit/alpha.md'), 'utf8'), doc('alpha'));
+  assert.equal((await importSkill(first)).batch, null);
+  assert.equal(await readFile(join(root, 'alpha.md'), 'utf8'), doc('alpha'));
 });
 
-test('folder uploads use a real collection name with or without the browser directory prefix', async t => {
+test('folder uploads ignore the browser prefix and collection name for installation', async t => {
   const { root } = await fixture(t);
   const upload = { name: 'Gungnir', entries: [
     entry('Gungnir/README.md', 'documentation'),
@@ -108,17 +107,18 @@ test('folder uploads use a real collection name with or without the browser dire
     entry('Gungnir/skills/beta/SKILL.md', doc('beta')),
   ] };
   const plan = await importUploadedSkill(upload, undefined, { dryRun: true });
-  assert.equal(plan.batch, 'gungnir');
-  assert.deepEqual(plan.pending.map(p => p.dest).sort(), [join(root, 'gungnir/alpha'), join(root, 'gungnir/beta')]);
+  assert.equal(plan.batch, null);
+  assert.deepEqual(plan.pending.map(p => p.dest).sort(), [join(root, 'alpha'), join(root, 'beta')]);
   await assert.rejects(stat(root), { code: 'ENOENT' });
   const result = await importUploadedSkill(upload);
-  assert.equal(result.batch, 'gungnir');
-  assert.equal(await readFile(join(root, 'gungnir/beta/SKILL.md'), 'utf8'), doc('beta'));
+  assert.equal(result.batch, null);
+  assert.equal(await readFile(join(root, 'beta/SKILL.md'), 'utf8'), doc('beta'));
   const other = await importUploadedSkill({ name: '工具集', entries: [
-    entry('alpha/SKILL.md', doc('alpha')), entry('beta.md', doc('beta')),
+    entry('alpha/SKILL.md', doc('alpha')), entry('gamma.md', doc('gamma')),
   ] });
-  assert.equal(other.batch, '工具集');
-  assert.equal(await readFile(join(root, '工具集/beta.md'), 'utf8'), doc('beta'));
+  assert.equal(other.batch, null);
+  assert.equal(other.skipped.length, 1);
+  assert.equal(await readFile(join(root, 'gamma.md'), 'utf8'), doc('gamma'));
 });
 
 function archive(name, files) {
@@ -126,19 +126,20 @@ function archive(name, files) {
   return { name, zip: Buffer.from(bytes).toString('base64') };
 }
 
-test('ZIP collections use the wrapper or archive name and never a temporary upload directory', async t => {
+test('ZIP names and wrappers never determine the installation group', async t => {
   const { root } = await fixture(t);
   const repo = archive('download.zip', {
     'Unity-main/skills/alpha/SKILL.md': doc('alpha'), 'Unity-main/skills/beta/SKILL.md': doc('beta'),
     'Unity-main/README.md': 'documentation', '__MACOSX/._stuff': 'metadata',
   });
-  assert.equal((await importUploadedSkill(repo)).batch, 'unity');
-  assert.equal(await readFile(join(root, 'unity/alpha/SKILL.md'), 'utf8'), doc('alpha'));
+  assert.equal((await importUploadedSkill(repo)).batch, null);
+  assert.equal(await readFile(join(root, 'alpha/SKILL.md'), 'utf8'), doc('alpha'));
   const flat = archive('My Kit.zip', { 'one/SKILL.md': doc('one'), 'two/SKILL.md': doc('two') });
-  assert.equal((await importUploadedSkill(flat)).batch, 'my-kit');
+  assert.equal((await importUploadedSkill(flat)).batch, null);
   assert.equal((await importUploadedSkill(flat, undefined, { batch: 'custom' })).batch, 'custom');
-  assert.equal((await importUploadedSkill({ zip: flat.zip })).code, 'error.batch.invalid');
-  assert.equal((await importUploadedSkill({ ...flat, name: '../unsafe.zip' })).code, 'error.batch.invalid');
+  for (const name of [undefined, '../unsafe.zip']) {
+    assert.equal((await importUploadedSkill({ name, zip: flat.zip })).skipped.length, 2);
+  }
 });
 
 test('one skill with supporting documents stays independent, including a managed root SKILL.md package', async t => {
@@ -181,8 +182,8 @@ test('flat skills at archive root take precedence over a lone resource folder', 
     'one.md': doc('one'), 'two.md': doc('two'), 'docs/guide.md': 'guide',
   });
   const result = await importUploadedSkill(upload);
-  assert.equal(result.batch, 'flat-tools');
-  assert.equal(await readFile(join(root, 'flat-tools/one.md'), 'utf8'), doc('one'));
+  assert.equal(result.batch, null);
+  assert.equal(await readFile(join(root, 'one.md'), 'utf8'), doc('one'));
 });
 
 test('creation honors the selected group, not an unsafe, occupied or unsupported directory', async t => {
@@ -223,7 +224,7 @@ test('grouped imports and creation refuse writes below linked destinations', asy
   await assert.rejects(stat(join(outside, 'team')), { code: 'ENOENT' });
 });
 
-test('unsafe or ambiguous group destinations are never replaced or silently flattened', async t => {
+test('only explicit groups are validated and followed', async t => {
   const { home, root } = await fixture(t);
   const source = join(home, 'My Kit');
   await member(source, 'alpha');
@@ -232,7 +233,7 @@ test('unsafe or ambiguous group destinations are never replaced or silently flat
   await symlink(home, join(root, 'my-kit'));
   await member(root, 'occupied');
   for (const dryRun of [true, false]) {
-    assert.equal((await importSkill(source, undefined, { dryRun })).code, 'error.batch.unsafe');
+    assert.equal((await importSkill(source, undefined, { dryRun, batch: 'my-kit' })).code, 'error.batch.unsafe');
     assert.equal((await importSkill(source, undefined, { dryRun, batch: 'occupied' })).code, 'error.batch.conflict');
     assert.equal((await importSkill(join(root, 'occupied'), undefined, { dryRun, batch: 'copy' })).code, 'error.import.overlap');
   }

@@ -8,9 +8,9 @@ const IS_ZH = typeof navigator !== 'undefined' && /^zh/i.test(navigator.language
 const TEXT = IS_ZH ? {
   install: '安装批次',
   title: '从本地目录安装技能',
-  hint: '可指定技能组。留空时，技能集合自动分组，独立技能安装到根目录。',
+  hint: '可指定技能组。留空时安装到根目录。',
   batchName: '技能组（可选）',
-  automatic: '留空自动选择',
+  automatic: '根目录',
   sourcePath: '来源目录（绝对路径）',
   conflict: '同名技能',
   skip: '跳过',
@@ -24,9 +24,9 @@ const TEXT = IS_ZH ? {
 } : {
   install: 'Install batch',
   title: 'Install skills from a local folder',
-  hint: 'Choose a skill group, or leave blank to group collections automatically and install standalone skills at the root.',
+  hint: 'Choose a skill group, or leave blank to install at the root.',
   batchName: 'Skill group (optional)',
-  automatic: 'Automatic if blank',
+  automatic: 'Root directory',
   sourcePath: 'Source directory (absolute path)',
   conflict: 'On duplicate',
   skip: 'Skip',

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { apply } from '../vendor/skills/lib/index.js';
 
-test('an upload preview reports the group without installing or notifying the catalog', async t => {
+test('an upload preview defaults to the root without installing or notifying the catalog', async t => {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'dsh-group-upload-')));
   const previous = process.env.DSH_HOME;
   process.env.DSH_HOME = home;
@@ -30,12 +30,12 @@ test('an upload preview reports the group without installing or notifying the ca
     assert.equal((await send(true, batch)).code, 'error.batch.invalid');
   }
   const preview = await send(true);
-  assert.equal(preview.data.batch, 'game');
+  assert.equal(preview.data.batch, null);
   assert.equal(changes, 0);
   assert.equal(preview.data.pending.length, 2);
-  await assert.rejects(readFile(join(home, 'skills/game/alpha/SKILL.md')), { code: 'ENOENT' });
+  await assert.rejects(readFile(join(home, 'skills/alpha/SKILL.md')), { code: 'ENOENT' });
   const result = await send(false);
-  assert.equal(result.data.batch, 'game');
+  assert.equal(result.data.batch, null);
   assert.equal(result.data.imported.length, 2);
   assert.ok(changes > 0);
 });

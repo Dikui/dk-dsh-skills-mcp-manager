@@ -63,44 +63,44 @@ async function repositoryFixture(t) {
   return { manager, add, trees, root: join(home, '.dsh', 'skills') };
 }
 
-test('installing just one member of a collection groups it by repository, not owner', async t => {
+test('a repository member installs at the root by default', async t => {
   const { manager, add, root } = await repositoryFixture(t);
   const id = await add('Dikui/Gungnir', ['skills/alpha', 'skills/beta']);
   const installed = await manager.install({ id, path: 'skills/alpha', root: 'dsh' });
-  assert.equal(installed.batch, 'gungnir');
-  assert.equal(await readFile(join(root, 'gungnir/alpha/SKILL.md'), 'utf8'), document('alpha') + '1');
+  assert.equal(installed.batch, null);
+  assert.equal(await readFile(join(root, 'alpha/SKILL.md'), 'utf8'), document('alpha') + '1');
 });
 
-test('new members reuse the unique custom group of their collection, not other groups of the author', async t => {
+test('new members do not inherit earlier group choices', async t => {
   const { manager, add } = await repositoryFixture(t);
   const id = await add('example/toolkit', ['one', 'two', 'three']);
   const other = await add('example/other', ['four', 'five']);
   await manager.install({ id, path: 'one', batch: 'my-tools' });
-  assert.equal((await manager.install({ id, path: 'two', batch: '  ' })).batch, 'my-tools');
-  assert.equal((await manager.install({ id: other, path: 'four' })).batch, 'other');
+  assert.equal((await manager.install({ id, path: 'two', batch: '  ' })).batch, null);
+  assert.equal((await manager.install({ id: other, path: 'four' })).batch, null);
   assert.equal((await manager.install({ id, path: 'three', batch: 'manual' })).batch, 'manual');
 });
 
-test('filtering a repository to one member does not discard its collection', async t => {
+test('repository subdirectories do not select a group', async t => {
   const { manager, add } = await repositoryFixture(t);
   const id = await add('publisher/Gungnir', ['skills/one', 'skills/two'], 'skills/one');
-  assert.equal((await manager.install({ id, path: 'skills/one' })).batch, 'gungnir');
+  assert.equal((await manager.install({ id, path: 'skills/one' })).batch, null);
   const mono = await add('publisher/packs', ['unity/skills/left', 'unity/skills/right'], 'unity/skills');
-  assert.equal((await manager.install({ id: mono, path: 'unity/skills/left' })).batch, 'unity');
+  assert.equal((await manager.install({ id: mono, path: 'unity/skills/left' })).batch, null);
   const solo = await add('publisher/standalone', ['standalone']);
   assert.equal((await manager.install({ id: solo, path: 'standalone' })).batch, null);
 });
 
-test('sparse checkout of a single skill in a local collection retains the parent group', async t => {
+test('sparse checkout defaults to the root', async t => {
   const { root } = await repositoryFixture(t);
   const dir = await makeRepository(join(root, '../../repos'), 'Gungnir', ['alpha', 'beta']);
   const manager = createRepositoryManager({ log: () => {}, registeredWorkspaces: () => [] });
   const { id } = await manager.add({ url: dir, subdirectory: 'alpha', skipProbe: true });
   await manager.refresh({ id });
-  assert.equal((await manager.install({ id, path: 'alpha' })).batch, 'gungnir');
+  assert.equal((await manager.install({ id, path: 'alpha' })).batch, null);
 });
 
-test('a mixed install resolves groups per collection, keeping independent packages at root', async t => {
+test('mixed installs share a root and report duplicate names', async t => {
   const { manager, add, root } = await repositoryFixture(t);
   const id = await add('publisher/tool-kit', ['first', 'shared', 'last']);
   const other = await add('studio/Unity', ['shared', 'other']);
@@ -110,24 +110,24 @@ test('a mixed install resolves groups per collection, keeping independent packag
     { id, path: 'shared' }, { id: other, path: 'shared' }, { id: solo, path: '' },
     { id, path: 'first' }, { id, path: 'last' },
   ] });
-  assert.deepEqual(results.map(r => r.ok ? r.batch : r.code), ['custom', 'unity', null, 'error.repo.conflict', 'custom']);
-  for (const path of ['custom/shared', 'unity/shared', 'tutor', 'custom/last']) {
+  assert.deepEqual(results.map(r => r.ok ? r.batch : r.code), [null, 'error.repo.conflict', null, 'error.repo.conflict', null]);
+  for (const path of ['shared', 'tutor', 'custom/first', 'last']) {
     assert.match(await readFile(join(root, path, 'SKILL.md'), 'utf8'), /description:/);
   }
 });
 
-test('catalog installs recognize named collections but not author-only or self-named packages', async t => {
+test('catalog groups are explicit only', async t => {
   const { manager, root } = await repositoryFixture(t);
   const install = (id, name, batch) => manager.installCatalog(id, {
     name, entries: [{ path: 'SKILL.md', data: Buffer.from(document(name)).toString('base64') }],
   }, { batch });
-  assert.equal((await install('skillsh:example/Gungnir/tdd', 'tdd')).batch, 'gungnir');
+  assert.equal((await install('skillsh:example/Gungnir/tdd', 'tdd')).batch, null);
   assert.equal((await install('skillsh:example/tutor/tutor', 'tutor')).batch, null);
   assert.equal((await install('clawhub:example/solo', 'solo')).batch, null);
   assert.equal((await install('skillsh:studio/game/one', 'one', 'unity')).batch, 'unity');
-  assert.equal((await install('skillsh:studio/game/two', 'two')).batch, 'unity');
+  assert.equal((await install('skillsh:studio/game/two', 'two')).batch, null);
   assert.equal((await install('clawhub:another/three', 'three', 'unity')).batch, 'unity');
-  for (const path of ['gungnir/tdd', 'tutor', 'solo', 'unity/one', 'unity/two', 'unity/three']) {
+  for (const path of ['tdd', 'tutor', 'solo', 'unity/one', 'two', 'unity/three']) {
     assert.match(await readFile(join(root, path, 'SKILL.md'), 'utf8'), /description:/);
   }
 });
@@ -143,30 +143,30 @@ test('a catalog archive wrapper cannot change a standalone skill’s tracked des
   assert.equal((await manager.list()).catalogCopies[0].name, 'solo');
 });
 
-test('GitHub and skills.sh additions reuse the group of the same collection in either direction', async t => {
+test('GitHub and skills.sh do not infer groups from earlier installs', async t => {
   const { manager, add } = await repositoryFixture(t);
   const install = (name, batch) => manager.installCatalog(`skillsh:Studio/Tools/${name}`, {
     name, entries: [{ path: 'SKILL.md', data: Buffer.from(document(name)).toString('base64') }],
   }, { batch });
   const id = await add('studio/tools', ['alpha', 'bravo']);
   await install('one', 'custom');
-  assert.equal((await manager.install({ id, path: 'alpha' })).batch, 'custom');
+  assert.equal((await manager.install({ id, path: 'alpha' })).batch, null);
   await manager.moveSkill('dsh', 'custom/one', 'renamed');
-  await manager.moveSkill('dsh', 'custom/alpha', 'renamed');
-  assert.equal((await install('two')).batch, 'renamed');
+  await manager.moveSkill('dsh', 'alpha', 'renamed');
+  assert.equal((await install('two')).batch, null);
   const kits = await add('studio/kits', ['foo', 'bar']);
   await manager.install({ id: kits, path: 'foo', batch: 'other' });
   const result = await manager.installCatalog('skillsh:Studio/Kits/baz', {
     name: 'baz', entries: [{ path: 'SKILL.md', data: Buffer.from(document('baz')).toString('base64') }],
   });
-  assert.equal(result.batch, 'other');
+  assert.equal(result.batch, null);
 });
 
 test('update and rollback follow the selected copy even after moving it to a different group', async t => {
   const { manager, add, trees, root } = await repositoryFixture(t);
   const id = await add('example/toolbox', ['alpha', 'beta']);
   const item = { id, path: 'alpha' };
-  await manager.install(item);
+  await manager.install({ ...item, batch: 'toolbox' });
   trees.get(id).revision = '2';
   await manager.refresh({ id });
   const preview = await manager.preview(item);
@@ -181,7 +181,7 @@ test('update and rollback follow the selected copy even after moving it to a dif
 test('the settings state exposes the tracked source at the actual grouped path', async t => {
   const { manager, add } = await repositoryFixture(t);
   const id = await add('example/tools', ['alpha', 'beta']);
-  await manager.install({ id, path: 'alpha' });
+  await manager.install({ id, path: 'alpha', batch: 'tools' });
   let state;
   // Capture only the host's settings endpoint, without starting an HTTP server.
   apply({

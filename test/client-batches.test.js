@@ -200,7 +200,7 @@ test('changing to Agents hides and discards the DSH group', async () => {
   assert.deepEqual(ui.requests.at(-1).body, { root: 'agents', id: 'repo', path: 'alpha' });
 });
 
-test('local install preselects the clicked group and defaults to automatic from the root', async () => {
+test('local install preselects the clicked group and defaults to no group from the root', async () => {
   const ui = await settings();
   const fields = () => ui.controls.filter(c => c.component === 'input');
   const submit = async source => {
@@ -253,13 +253,12 @@ test('folder uploads keep the original collection name and relative Markdown pat
 });
 
 for (const paths of [['alpha/SKILL.md', 'beta/SKILL.md'], ['alpha.md', 'beta.md']]) {
-  test(`unrelated uploads (${paths[0]}, ${paths[1]}) require a group instead of using the first filename`, async () => {
+  test(`unrelated uploads (${paths[0]}, ${paths[1]}) do not require a group`, async () => {
     const ui = await settings();
     await ui.upload(paths);
-    assert.equal(ui.find('btn.import.now').disabled, true);
-    await ui.enterBatch(' together ');
+    assert.notEqual(ui.find('btn.import.now').disabled, true);
     await ui.click('btn.import.now');
-    assert.deepEqual(ui.requests.at(-1), { path: '/upload', body: { root: 'dsh', name: '', batch: 'together',
+    assert.deepEqual(ui.requests.at(-1), { path: '/upload', body: { root: 'dsh', name: '',
       entries: paths.map(path => ({ path, data: 'YQ==' })),
     } });
   });
