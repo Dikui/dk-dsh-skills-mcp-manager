@@ -123,18 +123,16 @@ function replaceRange(first, after, replacement) {
 }
 replaceRange('K.group!=="repo"&&w.push(Kt(e("category.create")', '!n&&a.mutable',
   `a.key==="dsh"&&w.push(Kt(e("format.locale")==="zh-CN"?"本地安装":"Install batch",it("M2 5.5h3l1.2 1.5H13v6H2zM7.5 8.5v3M6 10h3"),function(){window.dispatchEvent(new CustomEvent("dsh-batch-install"))},!1,k)),`);
-replaceRange('function lr(){return o("svg",{viewBox:"0 0 1024 1024"', 'return a&&(Ve.error?', `function ur(){
-  var a=D==="project",n=a?v:void 0;
-  var f=o("div",null,
-    ot.filter(root=>!X||root.key===X).map(root=>{
-      const label=Ye(e,root);
-      return o("div",{key:root.key,className:"dssm-source-head"},
-        o("div",{className:"dssm-source-label"},ar(root.key),o("span",{className:"dssm-source-title"},label),
-          o("span",{className:"dssm-source-path",title:root.path},root.path)),nr(root,n,label));
-    }),
-    La.length?o("div",{className:"dssm-skill-list"},La.map(row=>Na(row.root,row.skill,n))):
-      o("div",{className:"dssm-empty"},ce||K.status?e("empty.search"):e("empty.source")));
-  `);
+// Reuse the native source layout, counters, paths and filtered rows. Only the
+// source header's disclosure button and the nested category view are omitted.
+replaceRange('function lr(){return o("svg",{viewBox:"0 0 1024 1024"', 'function Ke(a,n,f,N){', '');
+replaceRange('var H=JSON.stringify([yt,N||"",a.key,ce,X,K.status])', 't=n?Ye(e,Object.assign({},a,{projectName:void 0}))', 'var ');
+replaceRange('o("button",{type:"button",className:"dssm-source-toggle","aria-expanded":q', 'o("div",{className:"dssm-source-label"}', '');
+replaceOnce('a.path))),nr(a,n,t)),q?o("div",{className:"dssm-source-body",role:"region"},Hr(a,L,n,N,w)):null)',
+  'a.path)),nr(a,n,t)),L.length?o("div",{className:"dssm-source-body",role:"region"},Ia(L,n)):null)');
+replaceRange('function Ea(a){return a.skill.provenance||null}', 'function Ia(a,n){return o("div",{className:"dssm-skill-list"}', '');
+replaceRange('function ra(){return!!(ce||X||K.status)}', 'function ur(){var a=D==="project"', '');
+replaceOnce('if(K.group==="repo")f=Pa(n);else{var N=ot.map', '{var N=ot.map');
 replaceRange('Wr=[{type:"label",label:e("group.label")}', '{type:"label",label:e("filter.status")}', 'Wr=[');
 replaceRange('Kr=K.group==="repo"', 'a.startsWith("status:")', 'Kr=mr;function qr(a){');
 replaceOnce('values:["group:"+(K.group||""),"status:"', 'values:["status:"');
@@ -143,8 +141,6 @@ replaceRange(',c=K.group==="repo"?[]:a.categories', 'a.key==="dsh"&&a.mutable&&n
 replaceRange('if(R==="detail"&&ft(a,n,f),R.indexOf("category:")', 'if(R.indexOf("batch:")', 'if(R==="detail")ft(a,n,f);');
 replaceRange(',S=K.group!=="repo"', ',O=x?n.description', '');
 replaceRange(',draggable:S,onDragStart:K.group', 'o("div",{className:"dssm-skill-copy"}', '},');
-replaceOnce('o("div",{className:"dssm-name"},A,Mr(n))',
-  'o("div",{className:"dssm-name"},A,o("span",{className:"dssm-prov-badge",title:n.name},Ye(e,a)),Mr(n))');
 
 const skillsDescription = ',o("p",{className:"dssm-desc"},e("desc"))';
 const mcpDescription = "        h('p', { className: 'mcpm-desc', key: 'desc' }, t('desc')),\n";

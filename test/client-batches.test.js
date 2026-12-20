@@ -3,11 +3,15 @@ import { test } from 'node:test';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
-// small/spec — the installed list is flat even for nested and categorized skills.
-test('installed skills from all sources appear once without expanding groups', async () => {
-  const ui = await settings({ extraRoots: [{ key: 'agents', path: '/agents', skills: [{ name: 'solo', categoryId: 'cat' }] }] });
-  const list = ui.find('dssm-skill-list');
-  assert.deepEqual(Array.from(list.children[0], row => row.key), ['dsh:tools/alpha', 'agents:solo']);
+test('each source shows its own skills immediately below its header without repeated badges', async () => {
+  const ui = await settings({ extraRoots: [{ key: 'agents', path: '/agents', skills: [{ name: 'solo', categoryId: 'cat' }] },
+    { key: 'codex', path: '/codex', overridden: true, skills: [] }] });
+  const sections = ui.controls.filter(c => c.className === 'dssm-source');
+  assert.deepEqual(sections.map(c => c['data-source-key']), ['dsh', 'agents', 'codex']);
+  for (const section of sections) assert.equal(section.children[0].className, 'dssm-source-head');
+  assert.deepEqual(sections.map(c => Array.from(c.children[1]?.children[0].children[0] ?? [], row => row.key)),
+    [['dsh:tools/alpha'], ['agents:solo'], []]);
+  assert.ok(!ui.controls.some(c => c.className === 'dssm-prov-badge'));
   assert.ok(!ui.controls.some(c => ['dssm-source-toggle', 'dssm-cat-main'].includes(c.className)));
   assert.ok(!ui.controls.some(c => c.options?.some(option => option.value?.startsWith('group:'))));
 });
