@@ -3,79 +3,27 @@ import { test } from 'node:test';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
-// small/spec — the generated Skills page must place batches inside the source
-// list and keep the members out of the normal category rows.
-test('generated Skills page renders batches as collapsible source groups', async () => {
-  const source = await readFile(new URL('../client.js', import.meta.url), 'utf8');
-  const start = source.indexOf('function BatchSection(');
-  const end = source.indexOf('function Ke(a,n,f,N){var w=(f||$)', start);
-  assert.ok(start > 0 && end > start, 'batch group anchors missing');
-  assert.ok(source.includes('dssm-cat dssm-batch'), 'batch group class missing');
-  assert.ok(source.includes('dsh-batch-install'), 'batch install event missing');
-  assert.ok(!source.includes('Skill batches'), 'standalone batch panel should be removed');
-  assert.ok(!source.includes('function BatchPanel'), 'standalone batch panel should be removed');
+// small/spec — the installed list is flat even for nested and categorized skills.
+test('installed skills from all sources appear once without expanding groups', async () => {
+  const ui = await settings({ extraRoots: [{ key: 'agents', path: '/agents', skills: [{ name: 'solo', categoryId: 'cat' }] }] });
+  const list = ui.find('dssm-skill-list');
+  assert.deepEqual(Array.from(list.children[0], row => row.key), ['dsh:tools/alpha', 'agents:solo']);
+  assert.ok(!ui.controls.some(c => ['dssm-source-toggle', 'dssm-cat-main'].includes(c.className)));
+  assert.ok(!ui.controls.some(c => c.options?.some(option => option.value?.startsWith('group:'))));
+});
 
-  const calls = [];
-  const actions = [];
-  const context = {
-    o: (type, props, ...children) => ({ type, props, children: children.flat(Infinity) }),
-    e: key => key,
-    U: new Proxy({}, { get: () => true }),
-    z: () => {},
-    ce: '',
-    K: {},
-    k: false,
-    Rr: skill => skill.enabled !== false,
-    oo: (checked, label, disabled, onClick) => ({ type: 'switch', checked, label, disabled, onClick }),
-    Kt: (label, icon, onClick) => ({ type: 'action', label, onClick }),
-    Ha: () => ({ type: 'chevron' }),
-    jr: () => ({ type: 'folder-open' }),
-    lr: () => ({ type: 'folder' }),
-    it: () => ({ type: 'icon' }),
-    ae: (...args) => actions.push(args),
-    Hr0: (...args) => { calls.push(args); return { type: 'hr0', args }; },
-    window: { dispatchEvent: () => {} },
-    CustomEvent: function CustomEvent() {},
-  };
-  vm.runInNewContext(`${source.slice(start, end)}\nthis.__Hr = Hr;`, context);
-
-  const batchSkills = [
-    { skill: { name: 'alpha', batch: 'gungnir', categoryId: '', enabled: true, loadable: true } },
-    { skill: { name: 'beta', batch: 'gungnir', categoryId: '', enabled: true, loadable: true } },
-  ];
-  const rootSkill = { skill: { name: 'solo', categoryId: '', enabled: true, loadable: true } };
-  const rows = [...batchSkills, rootSkill];
-  const root = {
-    key: 'dsh', mutable: true, enabled: true, categories: [], categoryOrder: {},
-    batches: [{ name: 'gungnir', path: '/tmp/dsh/skills/gungnir', enabled: true, available: true }],
-  };
-
-  const tree = context.__Hr(root, rows, undefined, undefined, rows);
-  assert.equal(tree.type, 'div');
-  assert.equal(tree.children.length, 2);
-  const section = tree.children[0];
-  assert.equal(section.type, 'section');
-  assert.match(section.props.className, /dssm-batch/);
-  assert.equal(section.props['aria-label'], 'gungnir');
-
-  const [batchCall, restCall] = calls;
-  assert.deepEqual(Array.from(batchCall[1], item => item.skill.name), ['alpha', 'beta']);
-  assert.deepEqual(Array.from(restCall[1], item => item.skill.name), ['solo']);
-
-  const headerActions = section.children[0].children[1];
-  const toggle = headerActions.children.find(item => item && item.type === 'switch');
-  assert.ok(toggle, 'batch toggle missing');
-  assert.equal(toggle.checked, true);
-  toggle.onClick();
-  assert.equal(actions[0][0], '/batch-disable');
-  assert.equal(actions[0][1].root, 'dsh');
-  assert.equal(actions[0][1].batch, 'gungnir');
+test('directory toggle remains accessible from a flat skill row', async () => {
+  const ui = await settings();
+  const menu = ui.find('btn.more');
+  assert.ok(menu.options.some(option => option.value === 'toggle-batch'));
+  await ui.act(() => menu.onChange('toggle-batch'));
+  assert.deepEqual(ui.requests.at(-1), { path: '/batch-disable', body: { root: 'dsh', batch: 'tools' } });
 });
 
 // small/regression — exercise callbacks from the actual generated settings slot.
 // Supply only the external host hooks, element capture and HTTP transport. Keep
 // the whole factory intact: extracting BatchPayload hid a scope error in 0.0.6.
-async function settings({ copies = [], catalogRefreshFails = false } = {}) {
+async function settings({ extraRoots = [], copies = [], catalogRefreshFails = false } = {}) {
   const source = await readFile(new URL('../client.js', import.meta.url), 'utf8');
   const requests = [], hooks = [], controls = [], effects = [];
   const installRoots = ['dsh', 'agents'].map(key => ({ key, available: true, path: `/${key}` }));
@@ -98,7 +46,7 @@ async function settings({ copies = [], catalogRefreshFails = false } = {}) {
       '/state': { roots: [{ key: 'dsh', mutable: true, path: '/dsh', enabled: true,
         skills: [{ name: 'tools/alpha', batch: 'tools', enabled: true, installSource: { id: 'repo', path: 'alpha' } }],
         batches: [{ name: 'tools', enabled: true, skills: ['tools/alpha'] }],
-      }], writeDestinations: installRoots },
+      }, ...extraRoots], writeDestinations: installRoots },
       '/repositories': { installRoots, repositories: [repo] },
       '/workspaces': { items: [{ name: 'project', path: '/work', projectRoot: '/work', registeredPaths: ['/work'], available: true }] },
       '/clawhub/list': { items: [{ ownerHandle: 'example', slug: 'alpha' }] },
@@ -259,8 +207,7 @@ test('local install preselects the clicked group and defaults to automatic from 
     await ui.act(() => fields()[1].onChange({ target: { value: source } }));
     await ui.act(() => ui.controls.find(c => c.component === 'form').onSubmit({ preventDefault() {} }));
   };
-  await ui.click('dssm-source-toggle');
-  await ui.click('Install into this batch');
+  await ui.act(() => ui.find('btn.more').onChange('install-here'));
   assert.equal(fields()[0].value, 'tools');
   await submit('/incoming/one');
   assert.deepEqual(ui.requests.at(-1), { path: '/import', body: { root: 'dsh', source: '/incoming/one', batch: 'tools', conflict: 'skip' } });
@@ -322,8 +269,6 @@ const installed = { installedRoot: 'dsh', batch: 'tools', tracked: true, canUnin
 
 test('manage update finds a grouped skill by its repository name', async () => {
   const ui = await settings({ copies: [installed] });
-  await ui.click('dssm-source-toggle');
-  await ui.click('dssm-cat-main');
   await ui.act(() => ui.find('btn.more').onChange('update'));
   await ui.click('repo.review');
   assert.equal(ui.requests.at(-1).body.batch, 'tools');
