@@ -24,7 +24,7 @@ after(async () => {
 });
 
 const base = '/api/dsh-mcp-manager';
-function mount({ tools, configEditor, available = true } = {}) {
+function mount({ tools, configEditor, workspaceRegistry, available = true, includeProjectScope = false } = {}) {
   const routes = new Map();
   const disposers = [];
   const connection = available ? { fetch: { register(route) {
@@ -33,11 +33,11 @@ function mount({ tools, configEditor, available = true } = {}) {
     return async () => { routes.delete(route.path); };
   } } } : undefined;
   const ctx = {
-    connection, tools, configEditor,
+    connection, tools, configEditor, workspaceRegistry,
     get(name) { return this[name]; },
     effect(fn) { disposers.push(fn()); },
   };
-  apply(ctx, { includeProjectScope: false });
+  apply(ctx, { includeProjectScope });
   return {
     routes,
     async dispose() { for (const off of disposers) await off(); },
@@ -71,6 +71,58 @@ test('MCP manager serves settings without registering mcp_manage', async () => {
   assert.equal(server?.load.status, 'loaded');
   assert.equal(server.load.toolCount, 1);
   assert.ok(!registrations.includes('mcp_manage'), 'mcp_manage must not be registered');
+});
+
+// DSH 0.3/0.4 expose live tools through tools.getAll(), not tools.schemas().
+test('MCP load status reads the live registry through tools.getAll', async t => {
+  const manager = mount({
+    tools: {
+      register(tool) { return () => {}; },
+      getAll: () => [{ name: 'other_tool' }, { name: 'mcp__example__lookup' }, { name: 'mcp__example__fetch' }],
+    },
+    configEditor: { configuration: () => [{
+      entry: { id: 'example', options: { name: '@deepseek-ai/dsh-mcp-client' } },
+      inherited: { serverName: 'example' },
+    }] },
+  });
+  t.after(manager.dispose);
+  const payload = await (await manager.call('state')).json();
+  const server = payload.data.servers.find(item => item.name === 'example');
+  assert.equal(server?.load.status, 'loaded');
+  assert.equal(server.load.toolCount, 2);
+  assert.equal(server.load.registry, true);
+  assert.equal(payload.data.loadSummary.registry, true);
+});
+
+// DSH 0.4 removed Workspace.path; roots come from the main environment of each workspace.
+test('project-scope scan resolves DSH 0.4 workspace environments and keeps 0.3 paths', async t => {
+  const dir = join(home, 'workspace-040');
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, '.mcp.json'), JSON.stringify({
+    mcpServers: { project_demo: { command: 'example', args: [] } },
+  }));
+  const resolved = [];
+  const shapes = [
+    {
+      list: () => [{ id: 'w1', defaultEnvironmentId: 'env-main' }],
+      environments: { mainDirectory(id) { resolved.push(id); return dir; } },
+    },
+    { list: () => [{ path: dir, cwd: dir }] },
+  ];
+  for (const workspaceRegistry of shapes) {
+    const manager = mount({
+      includeProjectScope: true,
+      workspaceRegistry,
+      tools: { register() { return () => {}; }, getAll: () => [] },
+      configEditor: { configuration: () => [] },
+    });
+    t.after(manager.dispose);
+    const { data } = await (await manager.call('state')).json();
+    const source = data.sources.find(item => item.path === join(dir, '.mcp.json'));
+    assert.ok(source, `project source missing for registry shape ${JSON.stringify(data.sources)}`);
+    assert.ok(source.servers.some(server => server.name === 'project_demo'));
+  }
+  assert.deepEqual(resolved, ['env-main']);
 });
 
 test('MCP only mounts authenticated routes and releases them on unload', async () => {
@@ -145,4 +197,34 @@ test('MCP actions reject unguarded, malformed and oversized writes before dispat
   assert.equal((await post('x'.repeat(2 * 1024 * 1024 + 1))).status, 413);
   const history = await manager.call('history', { method: 'POST', headers, body: '{}' });
   assert.deepEqual(await history.json(), await (await manager.call('history')).json());
+});
+
+// A 0.4 workspace with a defaultEnvironmentId must never fall back to stale path/cwd.
+test('project-scope scan ignores unresolved DSH 0.4 environments even when stale paths exist', async t => {
+  const stale = join(home, 'stale-workspace');
+  await mkdir(stale, { recursive: true });
+  await writeFile(join(stale, '.mcp.json'), JSON.stringify({
+    mcpServers: { stale_demo: { command: 'example', args: [] } },
+  }));
+  const item = { id: 'w-broken', defaultEnvironmentId: 'env-main', path: stale, cwd: stale };
+  const registries = [
+    { list: () => [item] },
+    { list: () => [item], environments: {} },
+    { list: () => [item], environments: { mainDirectory() { throw new Error('environment unavailable'); } } },
+    { list: () => [item], environments: { mainDirectory() { return ''; } } },
+    { list: () => [item], environments: { mainDirectory() { return '   '; } } },
+  ];
+  for (const workspaceRegistry of registries) {
+    const manager = mount({
+      includeProjectScope: true,
+      workspaceRegistry,
+      tools: { register() { return () => {}; }, getAll: () => [] },
+      configEditor: { configuration: () => [] },
+    });
+    t.after(manager.dispose);
+    const { data } = await (await manager.call('state')).json();
+    assert.ok(!data.sources.some(source => source.path === join(stale, '.mcp.json')),
+      `stale workspace root was adopted: ${JSON.stringify(data.sources)}`);
+    assert.ok(!data.servers.some(server => server.name === 'stale_demo'));
+  }
 });

@@ -97,8 +97,23 @@ function registeredWorkspaceRoots(ctx) {
   try {
     const registry = typeof ctx.get === 'function' ? ctx.get('workspaceRegistry') : undefined;
     if (registry && typeof registry.list === 'function') {
+      const environments = registry.environments;
       for (const item of registry.list()) {
-        const path = item?.path ?? item?.cwd;
+        let path;
+        // DSH 0.4 workspaces carry defaultEnvironmentId; only their main
+        // environment may supply a root. Missing, failing or empty environments
+        // are skipped, never replaced by a stale legacy path.
+        // Only pre-0.4 workspaces without defaultEnvironmentId may use path/cwd.
+        const id = item?.defaultEnvironmentId;
+        if (id !== undefined && id !== null) {
+          if (typeof id !== 'string' || !id.trim()) continue;
+          if (!environments || typeof environments.mainDirectory !== 'function') continue;
+          try {
+            path = environments.mainDirectory(id);
+          } catch { continue; }
+        } else {
+          path = item?.path ?? item?.cwd;
+        }
         if (typeof path === 'string' && path.trim()) out.add(path.trim());
       }
     }

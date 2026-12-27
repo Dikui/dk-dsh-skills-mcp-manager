@@ -158,13 +158,33 @@ function notifyChatCatalog(ctx, invalidateSkills) {
   } catch {
   }
 }
+function workspaceDirectoryOf(registry, item) {
+  // DSH 0.4 workspaces carry defaultEnvironmentId; only their main environment
+  // may supply the directory. Missing, failing or empty environments are skipped,
+  // never replaced by a stale legacy path/cwd.
+  // Only pre-0.4 workspaces without defaultEnvironmentId may use path/cwd.
+  const id = item?.defaultEnvironmentId;
+  if (id !== void 0 && id !== null) {
+    if (typeof id !== "string" || !id.trim()) return void 0;
+    const environments = registry?.environments;
+    if (!environments || typeof environments.mainDirectory !== "function") return void 0;
+    try {
+      const directory = environments.mainDirectory(id);
+      return typeof directory === "string" && directory.trim() ? directory.trim() : void 0;
+    } catch {
+      return void 0;
+    }
+  }
+  const path = item?.path ?? item?.cwd;
+  return typeof path === "string" && path.trim() ? path.trim() : void 0;
+}
 function registeredWorkspacePaths(ctx) {
   try {
     const registry = typeof ctx.get === "function" ? ctx.get("workspaceRegistry") : void 0;
     if (!registry || typeof registry.list !== "function") return void 0;
     return [...registry.list()].flatMap((item) => {
-      const path = item?.path ?? item?.cwd;
-      return typeof path === "string" && path.trim() ? [path.trim()] : [];
+      const path = workspaceDirectoryOf(registry, item);
+      return path ? [path] : [];
     });
   } catch {
     return void 0;

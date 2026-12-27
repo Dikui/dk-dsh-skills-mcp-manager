@@ -30,11 +30,16 @@ const PREFIX = 'mcp__';
  * every server of having failed.
  */
 export function liveToolNames(tools) {
-  if (!tools || typeof tools.schemas !== 'function') return null;
+  if (!tools) return null;
   try {
-    const schemas = tools.schemas();
-    if (!Array.isArray(schemas)) return null;
-    return schemas.map((schema) => schema?.name).filter((name) => typeof name === 'string');
+    // DSH 0.3/0.4 expose the live registry as tools.getAll(); older hosts
+    // exposed tools.schemas(). Prefer getAll() and keep the legacy fallback.
+    let entries;
+    if (typeof tools.getAll === 'function') entries = tools.getAll();
+    else if (typeof tools.schemas === 'function') entries = tools.schemas();
+    else return null;
+    if (!Array.isArray(entries)) return null;
+    return entries.map((entry) => entry?.name).filter((name) => typeof name === 'string');
   } catch {
     return null;
   }
