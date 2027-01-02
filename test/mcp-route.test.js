@@ -186,7 +186,7 @@ test('settings keep Antigravity global, legacy and plugin sources separate', asy
 
 test('MCP actions reject unguarded, malformed and oversized writes before dispatch', async () => {
   const manager = mount();
-  for (const path of ['scan','probe','apply','add','remove','sync','snippet','reveal','toggle','restore','retry','history']) {
+  for (const path of ['scan','probe','apply','add','remove','sync','snippet','reveal','toggle','restore','retry','dsh-options','history']) {
     const res = await manager.call(path, { method: 'POST', headers: { 'content-type': 'application/json' } });
     assert.equal(res.status, 403);
     assert.equal((await res.json()).code, 'error.proto.guard');

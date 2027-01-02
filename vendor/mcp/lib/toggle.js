@@ -24,7 +24,7 @@
  *   other file — refused. Toggling there would edit the other tool's config.
  */
 import { setDshPatchDisabled, removeDshPatchServer, readDshPatchServers } from './dsh-patch.js';
-import { dshMountName, sanitizeName } from './canonical.js';
+import { dshMountName } from './canonical.js';
 
 function pluginManagerOf(get) {
   if (typeof get !== 'function') return undefined;
@@ -63,7 +63,7 @@ export async function toggleServer({ get, profileDir, store }, { name, enabled, 
    * layer and demanded a restart for a server it had just mounted. Accept the
    * scan's `mountName` when given and otherwise derive the same mapping.
    */
-  const rowName = mountName ? sanitizeName(mountName) : dshMountName(name);
+  const rowName = mountName ? dshMountName(mountName) : dshMountName(name);
 
   const manager = pluginManagerOf(get);
 

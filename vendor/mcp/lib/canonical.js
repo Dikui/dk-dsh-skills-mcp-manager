@@ -20,6 +20,7 @@ const OWNED = new Set([
   'url', 'serverUrl', 'httpUrl', 'headers', 'disabled', 'enabled',
   'timeout', 'timeoutMs', 'toolCallTimeoutMs',
   'autoApprove', 'alwaysAllow',
+  'toolLoading', 'catalogDescriptionMaxLength',
 ]);
 
 /* ------------------------------------------------------------- secrets ---- */
@@ -180,9 +181,25 @@ export function decodeEntry(name, entry, dialect = {}) {
     extra,
     secrets,
     declaredType: raw.type,
+    ...(raw.toolLoading === 'eager' || raw.toolLoading === 'on-demand' ? { toolLoading: raw.toolLoading } : {}),
+    ...(typeof raw.catalogDescriptionMaxLength === 'number' && Number.isSafeInteger(raw.catalogDescriptionMaxLength) && raw.catalogDescriptionMaxLength >= 4
+      ? { catalogDescriptionMaxLength: raw.catalogDescriptionMaxLength }
+      : {}),
     raw,
   };
 }
+
+const DSH_ONLY_EXTRA_KEYS = Object.freeze([
+  'toolLoading',
+  'catalogDescriptionMaxLength',
+  'startupTimeoutMs',
+  'closeTimeoutMs',
+  'expandTemplates',
+  'failOnStartupError',
+  'maxInstructionBytes',
+  'reconnect',
+  'oauth',
+]);
 
 /**
  * Encode the canonical model back into one client's entry shape, using the
@@ -194,6 +211,7 @@ export function encodeEntry(server, dialect = {}, previous = undefined) {
   const typeMap = dialect.typeMap ?? {};
   const reverse = dialect.reverseType ?? {};
   const out = { ...asObject(server.extra) };
+  for (const key of DSH_ONLY_EXTRA_KEYS) delete out[key];
 
   if (server.transport === 'stdio') {
     const parts = [server.command, ...(server.args ?? [])].filter((part) => part !== undefined && part !== '');
@@ -348,6 +366,8 @@ function stableStringify(value) {
  * the write guard from disagreeing about what "the same entry" means.
  */
 function definitionShape(server) {
+  const extra = asObject(server?.extra);
+  for (const key of DSH_ONLY_EXTRA_KEYS) delete extra[key];
   return {
     transport: server?.transport ?? 'stdio',
     command: server?.command ?? null,
@@ -359,7 +379,7 @@ function definitionShape(server) {
     timeoutMs: server?.timeoutMs ?? null,
     autoApprove: server?.autoApprove ?? [],
     enabled: server?.enabled !== false,
-    extra: server?.extra ?? {},
+    extra,
   };
 }
 
@@ -450,30 +470,41 @@ export function redactServer(server, reveal = false) {
   if (reveal || !server) return server;
 
   const seen = new WeakSet();
-  const scrub = (value, keyHint, depth) => {
+  const scrubString = (text, secretContext) => {
+    if (secretContext && !isReferenceValue(text)) return maskValue(text);
+    const inline = text.match(SECRET_ARG_INLINE);
+    if (inline && inline[2] && !isReferenceValue(inline[2])) return `${inline[1]}=${maskValue(inline[2])}`;
+    return text;
+  };
+  const scrub = (value, keyHint, depth, underSecretKey = false) => {
     if (depth > 8) return '…';
-    if (typeof value === 'string') {
-      /*
-       * Key-driven masking: a credential-named field is masked whatever its
-       * length, except when the value is an indirection that only names the
-       * secret. Masking on value shape alone would leak short tokens.
-       */
-      return keyHint && isSecretKey(keyHint) && !isReferenceValue(value) ? maskValue(value) : value;
+    if (keyHint === 'toolLoading' && value !== undefined && value !== 'eager' && value !== 'on-demand') {
+      return '[invalid]';
     }
+    if (
+      keyHint === 'catalogDescriptionMaxLength'
+      && value !== undefined
+      && !(typeof value === 'number' && Number.isSafeInteger(value) && value >= 4)
+    ) {
+      return '[invalid]';
+    }
+    const secretContext = underSecretKey || Boolean(keyHint && isSecretKey(keyHint));
+    if (typeof value === 'string') return scrubString(value, secretContext);
     if (Array.isArray(value)) {
-      /*
-       * A nested argument list obeys the same flag rule as the top-level one;
-       * `raw` carries the client's own copy of `args`, so masking only the
-       * modelled field would still ship the literal inside it.
-       */
-      if (keyHint === 'args') return redactArgs(value);
-      return value.map((item) => scrub(item, keyHint, depth + 1));
+      if (keyHint === 'args') {
+        return redactArgs(value).map((item) => {
+          if (typeof item === 'string') return scrubString(item, secretContext);
+          if (Array.isArray(item)) return scrub(item, 'args', depth + 1, secretContext);
+          return scrub(item, null, depth + 1, secretContext);
+        });
+      }
+      return value.map((item) => scrub(item, null, depth + 1, secretContext));
     }
     if (value && typeof value === 'object') {
       if (seen.has(value)) return '[circular]';
       seen.add(value);
       const out = {};
-      for (const [key, inner] of Object.entries(value)) out[key] = scrub(inner, key, depth + 1);
+      for (const [key, inner] of Object.entries(value)) out[key] = scrub(inner, key, depth + 1, secretContext);
       seen.delete(value);
       return out;
     }
@@ -483,11 +514,11 @@ export function redactServer(server, reveal = false) {
   const out = {};
   for (const [key, value] of Object.entries(server)) {
     if (key === 'env' || key === 'headers' || key === 'extra' || key === 'raw') {
-      out[key] = scrub(value, null, 0);
+      out[key] = scrub(value, null, 0, false);
       continue;
     }
     if (key === 'args') {
-      out[key] = redactArgs(value);
+      out[key] = scrub(value, 'args', 0, false);
       continue;
     }
     out[key] = value;

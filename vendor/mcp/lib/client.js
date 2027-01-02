@@ -123,6 +123,21 @@ window.__ModuleLoader__.load({
         'toast.copied': 'Copied to {count} tool(s).',
         'sync.none': 'No other tool can accept this definition.',
         'sync.title': 'Copy “{name}” into',
+        'load.onDemand': 'On-demand',
+        'load.onDemandWithTools': 'On-demand · {count} tools',
+        'load.onDemandTitle': 'Connected in on-demand mode — tools stay out of the tool list until an agent loads them via load_tools.',
+        'toast.retriedOnDemand': 'Reconnected “{name}” — on-demand loader is ready.',
+        'label.onDemand': 'on-demand',
+        'dsh.section': 'DeepSeek Harness options',
+        'dsh.toolLoading': 'On-demand tool loading',
+        'dsh.toolLoadingHint': 'Register only the loader tool until an agent requests specific tools.',
+        'dsh.catalogLen': 'Catalog summary max length',
+        'dsh.catalogLenHint': 'Default 160 characters (recommended 80–200, min 4).',
+        'dsh.catalogLenError': 'Enter an integer of at least 4.',
+        'dsh.save': 'Save',
+        'dsh.reset': 'Reset defaults',
+        'toast.dshOptionsSaved': 'Updated DeepSeek Harness options for “{name}”.',
+        'toast.dshOptionsPending': 'Saved to profile patch — DeepSeek Harness will apply it shortly.',
       },
       zh: {
         title: 'MCP',
@@ -221,6 +236,21 @@ window.__ModuleLoader__.load({
         'toast.copied': '已复制到 {count} 个工具。',
         'sync.none': '没有其他工具能接受这个定义。',
         'sync.title': '把 “{name}” 复制到',
+        'load.onDemand': '按需就绪',
+        'load.onDemandWithTools': '按需就绪 · {count} 个工具',
+        'load.onDemandTitle': '已按按需模式连接 —— 工具默认不进入工具列表，由 Agent 按需调用 load_tools 加载。',
+        'toast.retriedOnDemand': '已重连 “{name}” —— 按需加载器已就绪。',
+        'label.onDemand': '按需',
+        'dsh.section': 'DeepSeek Harness 选项',
+        'dsh.toolLoading': '按需加载工具（on-demand）',
+        'dsh.toolLoadingHint': '开启后初始仅注册按需加载器，由 Agent 需要时再加载工具。',
+        'dsh.catalogLen': '按需目录摘要长度',
+        'dsh.catalogLenHint': '默认 160（建议 80–200，最小 4）。',
+        'dsh.catalogLenError': '请输入大于等于 4 的整数。',
+        'dsh.save': '保存',
+        'dsh.reset': '恢复默认',
+        'toast.dshOptionsSaved': '已更新 “{name}” 的 DeepSeek Harness 选项。',
+        'toast.dshOptionsPending': '已写入 profile 补丁，DeepSeek Harness 激活后生效。',
       },
     };
 
@@ -460,6 +490,19 @@ window.__ModuleLoader__.load({
   border-radius: var(--dsw-radius-sm, 6px); color: var(--dsw-alias-state-error-primary);
   font-size: 12px; line-height: 18px; overflow-wrap: anywhere; white-space: pre-line; }
 .mcpm-form-actions { display: flex; gap: 8px; justify-content: flex-end; padding-top: 2px; }
+.mcpm-dsh-card { display: flex; flex-direction: column; gap: 14px; padding: 12px 14px;
+  border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md, 12px);
+  background: var(--dsw-alias-bg-base); }
+.mcpm-setting-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-width: 0; }
+.mcpm-setting-copy { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 auto; }
+.mcpm-setting-label { font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-primary); }
+.mcpm-setting-hint { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); }
+.mcpm-input-num { box-sizing: border-box; flex: 0 0 96px; width: 96px; height: 30px; padding: 0 10px;
+  border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-sm, 8px);
+  background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary);
+  font: inherit; font-size: 13px; font-variant-numeric: tabular-nums; text-align: right; }
+.mcpm-input-num:focus-visible { outline: none; border-color: var(--dsw-alias-brand-primary); }
+.mcpm-setting-actions { display: flex; gap: 8px; justify-content: flex-end; }
 
 @media (prefers-reduced-motion: reduce) {
   .mcpm-fold, .mcpm-switch-thumb { transition: none; }
@@ -546,6 +589,25 @@ window.__ModuleLoader__.load({
         clientId,
         scope: clientId === 'dsh' ? 'profile' : 'global',
         config: '',
+        toolLoading: 'eager',
+        catalogDescriptionMaxLength: '160',
+      };
+    }
+
+    function parseCatalogMaxLength(raw) {
+      const text = String(raw ?? '').trim();
+      if (!/^\d+$/.test(text)) return null;
+      const value = Number(text);
+      return Number.isSafeInteger(value) && value >= 4 ? value : null;
+    }
+
+    function dshOptionsOf(target) {
+      const opts = target?.dshOptions ?? target?.server?.dshOptions;
+      return {
+        toolLoading: opts?.toolLoading === 'on-demand' ? 'on-demand' : 'eager',
+        catalogDescriptionMaxLength: Number.isSafeInteger(opts?.catalogDescriptionMaxLength) && opts.catalogDescriptionMaxLength >= 4
+          ? opts.catalogDescriptionMaxLength
+          : 160,
       };
     }
 
@@ -691,6 +753,9 @@ window.__ModuleLoader__.load({
       const [addForm, setAddForm] = useState(null);
       const [addError, setAddError] = useState(null);
       const [adding, setAdding] = useState(false);
+      const [dshDraft, setDshDraft] = useState({ toolLoading: 'eager', catalogDescriptionMaxLength: '160' });
+      const [dshSaving, setDshSaving] = useState(false);
+      const [dshError, setDshError] = useState(null);
       const mounted = useRef(true);
 
       useEffect(() => () => { mounted.current = false; }, []);
@@ -837,6 +902,20 @@ window.__ModuleLoader__.load({
         () => (state && openName ? state.servers.find((server) => server.name === openName) : null),
         [state, openName],
       );
+      const openDshTarget = useMemo(
+        () => (openServer ? openServer.targets.find((target) => target.clientId === 'dsh') ?? null : null),
+        [openServer],
+      );
+      const openDshOptions = openDshTarget ? dshOptionsOf(openDshTarget) : null;
+      const openDshToolLoading = openDshOptions?.toolLoading ?? 'eager';
+      const openDshCatalogLen = openDshOptions?.catalogDescriptionMaxLength ?? 160;
+      const hasOpenDshTarget = Boolean(openDshTarget);
+
+      useEffect(() => {
+        if (!hasOpenDshTarget) return;
+        setDshDraft({ toolLoading: openDshToolLoading, catalogDescriptionMaxLength: String(openDshCatalogLen) });
+        setDshError(null);
+      }, [openName, hasOpenDshTarget, openDshToolLoading, openDshCatalogLen]);
 
       const mountedCount = useMemo(
         () => [...mountIndex.values()].filter((item) => item.mounted && item.enabled).length,
@@ -962,8 +1041,11 @@ window.__ModuleLoader__.load({
         try {
           const data = await api('retry', { name });
           if (data?.state && mounted.current) setState(data.state);
-          if (data?.loaded) flash(t('toast.retried', { name, count: data.load?.toolCount ?? 0 }));
-          else flash(t('toast.retryFailed', { name }));
+          if (data?.loaded) {
+            flash(data.load?.onDemand === true
+              ? t('toast.retriedOnDemand', { name })
+              : t('toast.retried', { name, count: data.load?.toolCount ?? 0 }));
+          } else flash(t('toast.retryFailed', { name }));
           if (data?.warnings?.length) {
             flash(t('toast.retryWarn', { count: data.warnings.length }));
           }
@@ -1039,7 +1121,12 @@ window.__ModuleLoader__.load({
         setAddForm((current) => {
           if (!current) return current;
           const scope = scopes.includes(current.scope) ? current.scope : (scopes[0] ?? current.scope);
-          return { ...current, clientId, scope };
+          return {
+            ...current,
+            clientId,
+            scope,
+            ...(clientId === 'dsh' ? {} : { toolLoading: 'eager', catalogDescriptionMaxLength: '160' }),
+          };
         });
       };
 
@@ -1065,9 +1152,23 @@ window.__ModuleLoader__.load({
         const targetPath = (client?.locations ?? []).find((item) => item.scope === addForm.scope)?.path;
         const target = { clientId: addForm.clientId, scope: addForm.scope };
         if (!client?.managed && typeof targetPath === 'string' && targetPath) target.path = targetPath;
+        const payload = { config: addForm.config, target };
+        if (addForm.clientId === 'dsh') {
+          const parsedLen = parseCatalogMaxLength(addForm.catalogDescriptionMaxLength);
+          if (parsedLen === null) {
+            setAddError(t('dsh.catalogLenError'));
+            return;
+          }
+          if (addForm.toolLoading === 'on-demand' || parsedLen !== 160) {
+            payload.dshOptions = {
+              ...(addForm.toolLoading === 'on-demand' ? { toolLoading: 'on-demand' } : {}),
+              ...(parsedLen !== 160 ? { catalogDescriptionMaxLength: parsedLen } : {}),
+            };
+          }
+        }
         setAdding(true);
         try {
-          const data = await api('add', { config: addForm.config, target });
+          const data = await api('add', payload);
           if (data?.state && mounted.current) setState(data.state);
           else await load(reveal);
           const added = data?.added ?? 0;
@@ -1110,6 +1211,35 @@ window.__ModuleLoader__.load({
         setOpenName(null);
         setSnippet(null);
         setSyncOpen(false);
+        setDshError(null);
+      };
+
+      const saveDshOptions = async (server, dshTarget) => {
+        if (!server || !dshTarget || dshSaving) return;
+        const parsedLen = parseCatalogMaxLength(dshDraft.catalogDescriptionMaxLength);
+        if (parsedLen === null) {
+          setDshError(t('dsh.catalogLenError'));
+          return;
+        }
+        setDshSaving(true);
+        setDshError(null);
+        try {
+          const data = await api('dsh-options', {
+            name: server.name,
+            toolLoading: dshDraft.toolLoading,
+            catalogDescriptionMaxLength: parsedLen,
+            reveal,
+          });
+          if (data?.state && mounted.current) setState(data.state);
+          else await load(reveal);
+          flash(data?.via === 'patch'
+            ? t('toast.dshOptionsPending')
+            : t('toast.dshOptionsSaved', { name: server.name }));
+        } catch (cause) {
+          setDshError(cause?.message ?? t('error.title'));
+        } finally {
+          setDshSaving(false);
+        }
       };
 
       /* ------------------------------------------------------------ render -- */
@@ -1258,7 +1388,14 @@ window.__ModuleLoader__.load({
         if (status === 'off' || status === 'absent') return null;
         const parts = [];
         if (status === 'loaded') {
-          parts.push(h('span', { className: 'mcpm-tag ok', key: 'ld' }, t('load.loaded', { count: load.toolCount ?? 0 })));
+          if (load.onDemand === true) {
+            const text = (load.toolCount ?? 0) > 0
+              ? t('load.onDemandWithTools', { count: load.toolCount })
+              : t('load.onDemand');
+            parts.push(h('span', { className: 'mcpm-tag ok', key: 'ld', title: t('load.onDemandTitle') }, text));
+          } else {
+            parts.push(h('span', { className: 'mcpm-tag ok', key: 'ld' }, t('load.loaded', { count: load.toolCount ?? 0 })));
+          }
         } else if (status === 'failed') {
           parts.push(h('span', { className: 'mcpm-tag err', key: 'ld', title: t('load.failedTitle') }, t('load.failed')));
           parts.push(h('button', {
@@ -1457,6 +1594,39 @@ window.__ModuleLoader__.load({
                 }),
                 h('span', { className: 'mcpm-hint', key: 'h' }, t('add.configHint')),
               ]),
+              addForm.clientId === 'dsh' ? h('div', { className: 'mcpm-dsh-card', key: 'dsh-opts' }, [
+                h('div', { className: 'mcpm-setting-row', key: 'loading' }, [
+                  h('div', { className: 'mcpm-setting-copy', key: 'copy' }, [
+                    h('span', { className: 'mcpm-setting-label', key: 'l' }, t('dsh.toolLoading')),
+                    h('span', { className: 'mcpm-setting-hint', key: 'h' }, t('dsh.toolLoadingHint')),
+                  ]),
+                  h(MountSwitch, {
+                    key: 'sw',
+                    checked: addForm.toolLoading === 'on-demand',
+                    disabled: adding,
+                    label: t('dsh.toolLoading'),
+                    onToggle: (next) => set({ toolLoading: next ? 'on-demand' : 'eager' }),
+                  }),
+                ]),
+                h('div', { className: 'mcpm-setting-row', key: 'len' }, [
+                  h('div', { className: 'mcpm-setting-copy', key: 'copy' }, [
+                    h('span', { className: 'mcpm-setting-label', key: 'l' }, t('dsh.catalogLen')),
+                    h('span', { className: 'mcpm-setting-hint', key: 'h' }, t('dsh.catalogLenHint')),
+                  ]),
+                  h('input', {
+                    key: 'in',
+                    type: 'number',
+                    min: 4,
+                    step: 1,
+                    placeholder: '160',
+                    disabled: adding,
+                    className: 'mcpm-input-num',
+                    'aria-label': t('dsh.catalogLen'),
+                    value: addForm.catalogDescriptionMaxLength,
+                    onChange: (event) => set({ catalogDescriptionMaxLength: event.target.value }),
+                  }),
+                ]),
+              ]) : null,
               addError ? h('div', { className: 'mcpm-form-error', key: 'err' }, addError) : null,
               h('div', { className: 'mcpm-form-actions', key: 'actions' }, [
                 h('button', {
@@ -1486,6 +1656,13 @@ window.__ModuleLoader__.load({
       const detailModal = openServer ? (() => {
         const server = openServer;
         const mount = mountIndex.get(server.name);
+        const dshTarget = openDshTarget;
+        const dshDirty = dshTarget
+          ? (dshDraft.toolLoading !== openDshToolLoading
+            || String(dshDraft.catalogDescriptionMaxLength).trim() !== String(openDshCatalogLen))
+          : false;
+        const dshNonDefault = dshDraft.toolLoading !== 'eager'
+          || String(dshDraft.catalogDescriptionMaxLength).trim() !== '160';
         const otherTargets = installedClients.filter((client) => !client.readOnly
           && client.id !== 'dsh'
           && !server.targets.some((target) => target.clientId === client.id));
@@ -1516,6 +1693,7 @@ window.__ModuleLoader__.load({
               h('div', { className: 'mcpm-meta', key: 'm' }, [
                 transportLabel(server.transport),
                 mount?.mounted ? ` · ${mount.enabled ? t('label.mounted') : t('label.off')}` : '',
+                dshTarget && openDshToolLoading === 'on-demand' ? ` · ${t('label.onDemand')}` : '',
               ].join('')),
             ]),
             h('div', { className: 'mcpm-modal-actions', key: 'r' }, [
@@ -1550,6 +1728,69 @@ window.__ModuleLoader__.load({
               h('div', { className: 'mcpm-group-title', key: 't' }, t('detail.definition')),
               h(DefinitionList, { key: 'l', server: server.canonical, reveal }),
             ]),
+
+            dshTarget ? h('div', { className: 'mcpm-group', key: 'dsh-options' }, [
+              h('div', { className: 'mcpm-group-title', key: 't' }, t('dsh.section')),
+              h('div', { className: 'mcpm-dsh-card', key: 'card' }, [
+                h('div', { className: 'mcpm-setting-row', key: 'loading' }, [
+                  h('div', { className: 'mcpm-setting-copy', key: 'copy' }, [
+                    h('span', { className: 'mcpm-setting-label', key: 'l' }, t('dsh.toolLoading')),
+                    h('span', { className: 'mcpm-setting-hint', key: 'h' }, t('dsh.toolLoadingHint')),
+                  ]),
+                  h(MountSwitch, {
+                    key: 'sw',
+                    checked: dshDraft.toolLoading === 'on-demand',
+                    disabled: dshSaving,
+                    label: t('dsh.toolLoading'),
+                    onToggle: (next) => {
+                      setDshError(null);
+                      setDshDraft((current) => ({ ...current, toolLoading: next ? 'on-demand' : 'eager' }));
+                    },
+                  }),
+                ]),
+                h('div', { className: 'mcpm-setting-row', key: 'len' }, [
+                  h('div', { className: 'mcpm-setting-copy', key: 'copy' }, [
+                    h('span', { className: 'mcpm-setting-label', key: 'l' }, t('dsh.catalogLen')),
+                    h('span', { className: 'mcpm-setting-hint', key: 'h' }, t('dsh.catalogLenHint')),
+                  ]),
+                  h('input', {
+                    key: 'in',
+                    type: 'number',
+                    min: 4,
+                    step: 1,
+                    placeholder: '160',
+                    disabled: dshSaving,
+                    className: 'mcpm-input-num',
+                    'aria-label': t('dsh.catalogLen'),
+                    value: dshDraft.catalogDescriptionMaxLength,
+                    onChange: (event) => {
+                      setDshError(null);
+                      setDshDraft((current) => ({ ...current, catalogDescriptionMaxLength: event.target.value }));
+                    },
+                  }),
+                ]),
+                dshError ? h('div', { className: 'mcpm-form-error', key: 'err' }, dshError) : null,
+                h('div', { className: 'mcpm-setting-actions', key: 'actions' }, [
+                  dshNonDefault ? h('button', {
+                    key: 'reset',
+                    type: 'button',
+                    className: 'mcpm-btn sm quiet',
+                    disabled: dshSaving,
+                    onClick: () => {
+                      setDshError(null);
+                      setDshDraft({ toolLoading: 'eager', catalogDescriptionMaxLength: '160' });
+                    },
+                  }, t('dsh.reset')) : null,
+                  h('button', {
+                    key: 'save',
+                    type: 'button',
+                    className: 'mcpm-btn primary sm',
+                    disabled: dshSaving || !dshDirty,
+                    onClick: () => saveDshOptions(server, dshTarget),
+                  }, dshSaving ? h('span', { className: 'mcpm-spin', key: 's' }) : t('dsh.save')),
+                ]),
+              ]),
+            ]) : null,
 
             snippet ? h('div', { className: 'mcpm-group', key: 'snip' }, [
               h('div', { className: 'mcpm-group-title', key: 't' }, t('detail.snippetTitle')),

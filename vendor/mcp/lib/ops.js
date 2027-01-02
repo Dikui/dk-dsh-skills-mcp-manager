@@ -9,8 +9,8 @@
 import { CLIENT_BY_ID, resolveClientPaths } from './adapters.js';
 import { TRANSPORTS, decodeEntry, definitionHash, dshMountName, encodeEntry, isSecretKey, isSecretValue, isMaskedValue, isReferenceValue, secretArgs, sameDefinition, sanitizeName, uniqueName } from './canonical.js';
 import { readContainer, removeContainerEntry, writeContainerEntry, readTomlServers, writeTomlServer, removeTomlServer } from './surgical.js';
-import { dshSnippet, mcpEntries, upsertDshServer } from './dsh.js';
-import { patchHasServer, writeDshPatchServer, removeDshPatchServer } from './dsh-patch.js';
+import { dshSnippet, effectiveRowConfig, mcpEntries, readExplicitServerDshOptions, upsertDshServer, updateDshRowOptions, validateDshOptionsPatch } from './dsh.js';
+import { patchHasServer, writeDshPatchServer, removeDshPatchServer, readDshPatchServers, updateDshPatchOptions } from './dsh-patch.js';
 
 const WRITABLE_KINDS = new Set(['json', 'toml']);
 
@@ -183,7 +183,7 @@ function existingTargetName({ store, configEditor, profileDir }, { client, path 
   if (client.managed) {
     const mountName = dshMountName(displayName);
     const row = mcpEntries(configEditor).find((item) => {
-      const config = { ...item.inherited, ...item.override };
+      const config = effectiveRowConfig(item);
       return config.serverName === mountName;
     });
     if (row) return { name: mountName, where: 'a DeepSeek Harness row' };
@@ -244,6 +244,12 @@ export async function addServers(deps, input = {}) {
   });
   if (!located.ok) return located;
   const { client, scope, path } = located;
+  let defaultDshOptions = {};
+  if (client.managed && input.dshOptions !== undefined) {
+    const checkedDefaults = validateDshOptionsPatch(input.dshOptions, { requireAny: false });
+    if (!checkedDefaults.ok) return checkedDefaults;
+    defaultDshOptions = checkedDefaults.options;
+  }
 
   const results = [];
   let expectedHash = input.expectedHash;
@@ -272,6 +278,18 @@ export async function addServers(deps, input = {}) {
     if (!checked.ok) {
       results.push({ ok: false, ...base, ...checked });
       continue;
+    }
+    if (client.managed) {
+      const mergedDshOptions = {
+        ...(entry.raw?.toolLoading !== undefined ? { toolLoading: entry.raw.toolLoading } : (defaultDshOptions.toolLoading !== undefined ? { toolLoading: defaultDshOptions.toolLoading } : {})),
+        ...(entry.raw?.catalogDescriptionMaxLength !== undefined ? { catalogDescriptionMaxLength: entry.raw.catalogDescriptionMaxLength } : (defaultDshOptions.catalogDescriptionMaxLength !== undefined ? { catalogDescriptionMaxLength: defaultDshOptions.catalogDescriptionMaxLength } : {})),
+      };
+      const checkedDsh = validateDshOptionsPatch(mergedDshOptions, { requireAny: false });
+      if (!checkedDsh.ok) {
+        results.push({ ok: false, ...base, ...checkedDsh });
+        continue;
+      }
+      Object.assign(checked.server, checkedDsh.options);
     }
     const taken = existingTargetName(deps, located, checked.server.name);
     if (taken) {
@@ -415,7 +433,7 @@ export async function applyServerToTarget({ store, configEditor, profileDir }, i
      */
     const targetName = dshMountName(server.serverName ?? server.name);
     const previous = rows.find((row) => {
-      const config = { ...row.inherited, ...row.override };
+      const config = effectiveRowConfig(row);
       return config.serverName === targetName;
     }) ?? (input.rowId ? rows.find((row) => row.entry?.id === input.rowId) : undefined);
     /*
@@ -430,7 +448,14 @@ export async function applyServerToTarget({ store, configEditor, profileDir }, i
       if (result.ok) store.recordOwnership({ serverName: targetName, displayName: server.serverName ?? server.name, clientId: 'dsh', path: '(profile composition)', scope: 'profile', fingerprint: definitionHash(server) });
       return result;
     }
-    const patched = writeDshPatchServer({ server: { ...server, serverName: targetName }, store, profileDir });
+    const explicitDsh = readExplicitServerDshOptions(server);
+    const patched = writeDshPatchServer({
+      server: { ...server, serverName: targetName },
+      explicitDsh,
+      preserveExistingOptions: true,
+      store,
+      profileDir,
+    });
     if (patched.ok) {
       store.recordOwnership({ serverName: targetName, displayName: server.serverName ?? server.name, clientId: 'dsh', path: '(profile composition)', scope: 'profile', fingerprint: definitionHash(server) });
       /*
@@ -533,7 +558,7 @@ async function waitForRowGone(configEditor, name, budgetMs) {
   const deadline = Date.now() + budgetMs;
   for (;;) {
     const present = mcpEntries(configEditor).some((candidate) => {
-      const config = { ...candidate.inherited, ...candidate.override };
+      const config = effectiveRowConfig(candidate);
       return config.serverName === name;
     });
     if (!present) return true;
@@ -551,9 +576,9 @@ export async function removeServer(deps, input) {
      * directly. Map it exactly as the write path does, or the removal would
      * report "missing" for a server that is plainly mounted.
      */
-    const rowName = input.mountName ? sanitizeName(input.mountName) : dshMountName(input.name);
+    const rowName = input.mountName ? dshMountName(input.mountName) : dshMountName(input.name);
     const row = mcpEntries(deps.configEditor).find((candidate) => {
-      const config = { ...candidate.inherited, ...candidate.override };
+      const config = effectiveRowConfig(candidate);
       return config.serverName === rowName;
     });
     /*
@@ -622,6 +647,33 @@ export async function syncServer(deps, { server, targets = [], expectedHashes = 
     results.push({ target, ...result, droppedFields: dropped });
   }
   return { ok: results.every((item) => item.ok), results };
+}
+
+/** Update only whitelisted DSH on-demand options on a mounted Loader row or pending patch entry. */
+export async function updateDshOptions({ store, configEditor, profileDir }, { name, mountName, entryId, toolLoading, catalogDescriptionMaxLength }) {
+  const serverName = typeof name === 'string' ? name.trim() : '';
+  if (!serverName) return { ok: false, code: 'error.input', error: 'name is required' };
+  const validated = validateDshOptionsPatch({ toolLoading, catalogDescriptionMaxLength });
+  if (!validated.ok) return validated;
+  const rowName = mountName ? dshMountName(mountName) : dshMountName(serverName);
+  const rows = mcpEntries(configEditor);
+  const previous = (entryId ? rows.find((row) => row.entry?.id === entryId) : undefined)
+    ?? rows.find((row) => {
+      const config = effectiveRowConfig(row);
+      return (config.serverName ?? row.entry?.id) === rowName;
+    });
+  if (previous) {
+    const result = await updateDshRowOptions(configEditor, { previous, ...validated.options });
+    if (!result.ok) return result;
+    return { ...result, via: 'loader', name: serverName, mountName: rowName };
+  }
+  const pending = readDshPatchServers(profileDir).find((item) => item.name === rowName);
+  if (pending) {
+    const patched = updateDshPatchOptions({ serverName: rowName, ...validated.options, store, profileDir });
+    if (!patched.ok) return patched;
+    return { ...patched, name: serverName, mountName: rowName, entryId: null, activating: patched.changed === true };
+  }
+  return { ok: false, code: 'error.dsh.notMounted', error: `${serverName} is not mounted in DeepSeek Harness` };
 }
 
 /** A YAML patch snippet for adding a brand-new DSH row. */

@@ -18,7 +18,162 @@
 import { dshMountName, sanitizeName } from './canonical.js';
 
 export const MCP_CLIENT_PACKAGE = '@deepseek-ai/dsh-mcp-client';
+export const DEFAULT_TOOL_LOADING = 'eager';
+export const TOOL_LOADING_MODES = Object.freeze(['eager', 'on-demand']);
+export const DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH = 160;
+export const MIN_CATALOG_DESCRIPTION_MAX_LENGTH = 4;
+export const DSH_PASSTHROUGH_KEYS = Object.freeze([
+  'startupTimeoutMs',
+  'closeTimeoutMs',
+  'expandTemplates',
+  'failOnStartupError',
+  'maxInstructionBytes',
+  'reconnect',
+]);
 const SERVER_NAME_RE = /^[A-Za-z0-9_-]{1,32}$/;
+
+function hasOwnObjectProp(obj, key) {
+  return Boolean(
+    obj && typeof obj === 'object'
+    && Object.prototype.hasOwnProperty.call(obj, key)
+    && obj[key] && typeof obj[key] === 'object',
+  );
+}
+
+function hasAuthorizationHeader(headers) {
+  return Boolean(headers && typeof headers === 'object' && Object.keys(headers).some((key) => key.toLowerCase() === 'authorization'));
+}
+
+/** True when value is a valid mcp-client `toolLoading` mode. */
+export function isValidToolLoading(value) {
+  return value === 'eager' || value === 'on-demand';
+}
+
+/** True when value matches mcp-client's `catalogDescriptionMaxLength` schema (safe integer >= 4). */
+export function isValidCatalogDescriptionMaxLength(value) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= MIN_CATALOG_DESCRIPTION_MAX_LENGTH;
+}
+
+/** Validate a partial update carrying only whitelisted DSH on-demand options. */
+export function validateDshOptionsPatch(input, { requireAny = true } = {}) {
+  const source = input && typeof input === 'object' ? input : {};
+  const hasToolLoading = source.toolLoading !== undefined;
+  const hasCatalogLen = source.catalogDescriptionMaxLength !== undefined;
+  if (requireAny && !hasToolLoading && !hasCatalogLen) {
+    return {
+      ok: false,
+      code: 'error.input',
+      error: 'at least one of toolLoading or catalogDescriptionMaxLength is required',
+    };
+  }
+  const options = {};
+  if (hasToolLoading) {
+    if (!isValidToolLoading(source.toolLoading)) {
+      return {
+        ok: false,
+        code: 'error.input.toolLoading',
+        field: 'toolLoading',
+        error: 'toolLoading must be "eager" or "on-demand"',
+      };
+    }
+    options.toolLoading = source.toolLoading;
+  }
+  if (hasCatalogLen) {
+    if (!isValidCatalogDescriptionMaxLength(source.catalogDescriptionMaxLength)) {
+      return {
+        ok: false,
+        code: 'error.input.catalogDescriptionMaxLength',
+        field: 'catalogDescriptionMaxLength',
+        error: `catalogDescriptionMaxLength must be an integer >= ${MIN_CATALOG_DESCRIPTION_MAX_LENGTH}`,
+      };
+    }
+    options.catalogDescriptionMaxLength = source.catalogDescriptionMaxLength;
+  }
+  return { ok: true, options };
+}
+
+/** Resolve effective DSH on-demand options and whether raw config set them explicitly. */
+export function decodeDshOptions(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const explicitToolLoading = Object.prototype.hasOwnProperty.call(source, 'toolLoading') && isValidToolLoading(source.toolLoading);
+  const explicitCatalogLen = Object.prototype.hasOwnProperty.call(source, 'catalogDescriptionMaxLength') && isValidCatalogDescriptionMaxLength(source.catalogDescriptionMaxLength);
+  return {
+    toolLoading: explicitToolLoading ? source.toolLoading : DEFAULT_TOOL_LOADING,
+    catalogDescriptionMaxLength: explicitCatalogLen ? source.catalogDescriptionMaxLength : DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH,
+    explicit: {
+      toolLoading: explicitToolLoading,
+      catalogDescriptionMaxLength: explicitCatalogLen,
+    },
+  };
+}
+
+/** Return the effective full config of one Loader row without resurrecting removed inherited keys. */
+export function effectiveRowConfig(row) {
+  if (!row || typeof row !== 'object') return {};
+  if (hasOwnObjectProp(row.entry?.options, 'config')) return { ...row.entry.options.config };
+  const override = row.override;
+  if (override && typeof override === 'object' && Object.keys(override).length > 0) return { ...override };
+  const inherited = row.inherited;
+  return inherited && typeof inherited === 'object' ? { ...inherited } : {};
+}
+
+/** Resolve only explicitly provided valid DSH on-demand options from a server object. */
+export function readExplicitServerDshOptions(server) {
+  const out = {};
+  const toolLoading = server?.toolLoading !== undefined
+    ? server.toolLoading
+    : server?.dshOptions?.toolLoading;
+  if (toolLoading !== undefined && isValidToolLoading(toolLoading)) {
+    out.toolLoading = toolLoading;
+  }
+  const catalogLen = server?.catalogDescriptionMaxLength !== undefined
+    ? server.catalogDescriptionMaxLength
+    : server?.dshOptions?.catalogDescriptionMaxLength;
+  if (catalogLen !== undefined && isValidCatalogDescriptionMaxLength(catalogLen)) {
+    out.catalogDescriptionMaxLength = catalogLen;
+  }
+  return out;
+}
+
+/** Resolve desired DSH on-demand options from a server object (defaulting to eager / 160). */
+export function readServerDshOptions(server) {
+  const toolLoading = server?.toolLoading !== undefined
+    ? server.toolLoading
+    : server?.dshOptions?.toolLoading;
+  const catalogLen = server?.catalogDescriptionMaxLength !== undefined
+    ? server.catalogDescriptionMaxLength
+    : server?.dshOptions?.catalogDescriptionMaxLength;
+  return {
+    toolLoading: isValidToolLoading(toolLoading) ? toolLoading : DEFAULT_TOOL_LOADING,
+    catalogDescriptionMaxLength: isValidCatalogDescriptionMaxLength(catalogLen) ? catalogLen : DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH,
+  };
+}
+
+/**
+ * Apply desired DSH on-demand options onto a merged config object.
+ *
+ * Resets back to defaults delete stale keys from `current` when `inherited`
+ * uses defaults, and explicitly write defaults when `inherited` overrides them.
+ */
+export function applyDshOptionsToConfig(next, inherited, desired) {
+  const inheritedToolLoading = inherited?.toolLoading === 'on-demand' ? 'on-demand' : DEFAULT_TOOL_LOADING;
+  const inheritedCatalogLen = isValidCatalogDescriptionMaxLength(inherited?.catalogDescriptionMaxLength)
+    ? inherited.catalogDescriptionMaxLength
+    : DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH;
+  if (desired.toolLoading === DEFAULT_TOOL_LOADING) {
+    if (inheritedToolLoading !== DEFAULT_TOOL_LOADING) next.toolLoading = DEFAULT_TOOL_LOADING;
+    else delete next.toolLoading;
+  } else {
+    next.toolLoading = desired.toolLoading;
+  }
+  if (desired.catalogDescriptionMaxLength === DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH) {
+    if (inheritedCatalogLen !== DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH) next.catalogDescriptionMaxLength = DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH;
+    else delete next.catalogDescriptionMaxLength;
+  } else {
+    next.catalogDescriptionMaxLength = desired.catalogDescriptionMaxLength;
+  }
+  return next;
+}
 
 /**
  * The plugin package a Loader entry instantiates.
@@ -57,6 +212,14 @@ export function decodeDshEntry(entry, config) {
   const transport = raw.transport === 'streamable-http' ? 'http-stream' : 'stdio';
   const env = raw.env && typeof raw.env === 'object' ? { ...raw.env } : {};
   const headers = raw.headers && typeof raw.headers === 'object' ? { ...raw.headers } : {};
+  const dshOptions = decodeDshOptions(raw);
+  const extra = {};
+  for (const key of DSH_PASSTHROUGH_KEYS) {
+    if (raw[key] !== undefined) extra[key] = raw[key];
+  }
+  if (raw.transport === 'streamable-http' && raw.oauth !== undefined) {
+    extra.oauth = raw.oauth;
+  }
   return {
     name: raw.serverName ?? entry?.id ?? 'unknown',
     entryId: entry?.id,
@@ -70,10 +233,10 @@ export function decodeDshEntry(entry, config) {
     timeoutMs: typeof raw.toolCallTimeoutMs === 'number' ? raw.toolCallTimeoutMs : 60000,
     enabled: !(entry && entry.disabled === true),
     autoApprove: [],
-    extra: {
-      failOnStartupError: raw.failOnStartupError,
-      reconnect: raw.reconnect,
-    },
+    toolLoading: dshOptions.toolLoading,
+    catalogDescriptionMaxLength: dshOptions.catalogDescriptionMaxLength,
+    dshOptions,
+    extra,
     secrets: [
       ...Object.entries(env).map(([key, value]) => ({ where: 'env', key, value })),
       ...Object.entries(headers).map(([key, value]) => ({ where: 'headers', key, value })),
@@ -99,7 +262,7 @@ export function encodeDshEntry(server) {
    * `mountName`); otherwise derive the same mapping from the display name so a
    * write and a later lookup always agree.
    */
-  const mountName = server.mountName ? sanitizeName(server.mountName) : dshMountName(server.serverName ?? server.name);
+  const mountName = server.mountName ? dshMountName(server.mountName) : dshMountName(server.serverName ?? server.name);
   const config = { serverName: mountName, transport: remote ? 'streamable-http' : 'stdio' };
   if (!remote) {
     config.command = server.command;
@@ -111,9 +274,17 @@ export function encodeDshEntry(server) {
     if (server.headers && Object.keys(server.headers).length) config.headers = { ...server.headers };
   }
   if (typeof server.timeoutMs === 'number' && server.timeoutMs > 0) config.toolCallTimeoutMs = server.timeoutMs;
-  for (const key of ['failOnStartupError', 'reconnect']) {
+  for (const key of DSH_PASSTHROUGH_KEYS) {
     const value = server.extra?.[key];
     if (value !== undefined) config[key] = value;
+  }
+  if (remote && server.extra?.oauth !== undefined && !hasAuthorizationHeader(config.headers)) {
+    config.oauth = server.extra.oauth;
+  }
+  const { toolLoading, catalogDescriptionMaxLength } = readServerDshOptions(server);
+  if (toolLoading === 'on-demand') config.toolLoading = 'on-demand';
+  if (catalogDescriptionMaxLength !== DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH) {
+    config.catalogDescriptionMaxLength = catalogDescriptionMaxLength;
   }
   return config;
 }
@@ -128,7 +299,7 @@ export async function upsertDshServer(configEditor, { server, previous }) {
     return { ok: false, code: 'error.dsh.badServerName', error: `serverName must match [A-Za-z0-9_-]{1,32}, got ${config.serverName}` };
   }
   const rows = mcpEntries(configEditor);
-  const clash = rows.find((row) => row.entry && row.entry.id !== previous?.entry?.id && decodeDshEntry(row.entry, { ...row.inherited, ...row.override }).name === config.serverName);
+  const clash = rows.find((row) => row.entry && row.entry.id !== previous?.entry?.id && decodeDshEntry(row.entry, effectiveRowConfig(row)).name === config.serverName);
   if (clash) {
     return { ok: false, code: 'error.dsh.duplicateName', error: `another MCP row already uses serverName ${config.serverName}` };
   }
@@ -154,14 +325,85 @@ export async function upsertDshServer(configEditor, { server, previous }) {
     ? { from: requested, to: config.serverName }
     : undefined;
   if (previous) {
+    const explicitDsh = readExplicitServerDshOptions(server);
+    const editFn = previous.entry?.disabled === true && typeof configEditor.editRow === 'function'
+      ? configEditor.editRow.bind(configEditor)
+      : configEditor.edit.bind(configEditor);
     try {
-      await configEditor.edit(previous.entry, (current, inherited) => ({ ...inherited, ...current, ...config }));
+      await editFn(previous.entry, (current, inherited) => {
+        const hasExplicitCurrent = current && typeof current === 'object'
+          && (Object.keys(current).length > 0 || hasOwnObjectProp(previous.entry?.options, 'config'));
+        const existing = hasExplicitCurrent ? { ...current } : effectiveRowConfig(previous);
+        const next = { ...config };
+        for (const key of DSH_PASSTHROUGH_KEYS) {
+          if (next[key] === undefined && server.extra?.[key] === undefined && existing[key] !== undefined) {
+            next[key] = existing[key];
+          }
+        }
+        if (
+          existing.transport === 'streamable-http'
+          && next.transport === 'streamable-http'
+          && existing.url === next.url
+          && next.oauth === undefined
+          && server.extra?.oauth === undefined
+          && existing.oauth !== undefined
+          && !hasAuthorizationHeader(next.headers)
+        ) {
+          next.oauth = existing.oauth;
+        }
+        const existingDsh = decodeDshOptions(existing);
+        const desired = {
+          toolLoading: explicitDsh.toolLoading ?? existingDsh.toolLoading,
+          catalogDescriptionMaxLength: explicitDsh.catalogDescriptionMaxLength ?? existingDsh.catalogDescriptionMaxLength,
+        };
+        return applyDshOptionsToConfig(next, inherited, desired);
+      });
     } catch (error) {
       return { ok: false, code: 'error.dsh.write', error: String(error && error.message ? error.message : error) };
     }
     return { ok: true, entryId: previous.entry.id, serverName: config.serverName, ...(renamed ? { renamed } : {}) };
   }
   return { ok: false, code: 'error.dsh.insertUnsupported', error: 'adding a new MCP row requires the patch layer; see the generated snippet' };
+}
+
+/** Update only whitelisted DSH on-demand options on an existing Loader row without touching secrets or other fields. */
+export async function updateDshRowOptions(configEditor, { previous, toolLoading, catalogDescriptionMaxLength }) {
+  if (!previous?.entry) {
+    return { ok: false, code: 'error.dsh.noEntry', error: 'this server has no Loader row yet' };
+  }
+  const validated = validateDshOptionsPatch({ toolLoading, catalogDescriptionMaxLength });
+  if (!validated.ok) return validated;
+  const mergedBefore = effectiveRowConfig(previous);
+  const currentOptions = decodeDshOptions(mergedBefore);
+  let written = {
+    toolLoading: validated.options.toolLoading ?? currentOptions.toolLoading,
+    catalogDescriptionMaxLength: validated.options.catalogDescriptionMaxLength ?? currentOptions.catalogDescriptionMaxLength,
+  };
+  const editFn = previous.entry?.disabled === true && typeof configEditor.editRow === 'function'
+    ? configEditor.editRow.bind(configEditor)
+    : configEditor.edit.bind(configEditor);
+  try {
+    await editFn(previous.entry, (current, inherited) => {
+      const hasExplicitCurrent = current && typeof current === 'object'
+        && (Object.keys(current).length > 0 || hasOwnObjectProp(previous.entry?.options, 'config'));
+      const base = hasExplicitCurrent ? { ...current } : effectiveRowConfig(previous);
+      const baseOptions = decodeDshOptions(base);
+      written = {
+        toolLoading: validated.options.toolLoading ?? baseOptions.toolLoading,
+        catalogDescriptionMaxLength: validated.options.catalogDescriptionMaxLength ?? baseOptions.catalogDescriptionMaxLength,
+      };
+      return applyDshOptionsToConfig(base, inherited, written);
+    });
+  } catch (error) {
+    return { ok: false, code: 'error.dsh.write', error: String(error && error.message ? error.message : error) };
+  }
+  return {
+    ok: true,
+    entryId: previous.entry.id,
+    serverName: decodeDshEntry(previous.entry, mergedBefore).name,
+    toolLoading: written.toolLoading,
+    catalogDescriptionMaxLength: written.catalogDescriptionMaxLength,
+  };
 }
 
 /*

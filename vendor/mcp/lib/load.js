@@ -21,6 +21,13 @@
  */
 
 const PREFIX = 'mcp__';
+export const LOADER_RAW_NAME = 'load_tools';
+
+/** True when `toolName` is the on-demand loader registered for `mountName`. */
+export function isLoaderTool(toolName, mountName) {
+  return typeof toolName === 'string' && typeof mountName === 'string' && mountName.length > 0
+    && toolName === `${PREFIX}${mountName}__${LOADER_RAW_NAME}`;
+}
 
 /**
  * Read the live tool names out of the registry.
@@ -53,16 +60,20 @@ export function liveToolNames(tools) {
  * naive split of `mcp__a__b__tool` would credit server `a`. Only the mount
  * names we actually asked about can match, so longest-first is unambiguous.
  */
-export function indexLiveTools(toolNames, mountNames) {
+export function indexLiveTools(toolNames, mountNames, { onDemandMounts } = {}) {
   const counts = new Map();
   if (!Array.isArray(toolNames) || !toolNames.length) return counts;
   const ordered = [...mountNames].filter((name) => typeof name === 'string' && name).sort((left, right) => right.length - left.length);
   if (ordered.length === 0) return counts;
+  const modeKnown = onDemandMounts instanceof Set;
   for (const name of toolNames) {
     if (typeof name !== 'string' || !name.startsWith(PREFIX)) continue;
     const hit = ordered.find((mount) => name.startsWith(`${PREFIX}${mount}__`));
     if (!hit) continue;
-    counts.set(hit, (counts.get(hit) ?? 0) + 1);
+    const current = counts.get(hit) ?? { toolCount: 0, onDemand: false };
+    if (isLoaderTool(name, hit) && (!modeKnown || onDemandMounts.has(hit))) current.onDemand = true;
+    else current.toolCount += 1;
+    counts.set(hit, current);
   }
   return counts;
 }
@@ -86,19 +97,29 @@ export function countLiveTools(toolNames, mountName) {
  *   failed  — mounted and enabled, yet no tool is registered
  *   unknown — the tool registry is unavailable, so nothing can be claimed
  */
-export function loadStatus({ mounted, enabled, pending, toolCount }) {
+export function loadStatus({ mounted, enabled, pending, toolCount, onDemand = false }) {
   if (!mounted) return 'absent';
   if (enabled === false) return 'off';
   if (pending === true) return 'pending';
   if (toolCount === null || toolCount === undefined) return 'unknown';
-  return toolCount > 0 ? 'loaded' : 'failed';
+  return (onDemand === true || toolCount > 0) ? 'loaded' : 'failed';
 }
 
 /** Build one `load` record for a mount name. */
 export function loadRecord({ mountName, mounted, enabled, pending, counts, registry }) {
-  const toolCount = counts ? (mountName ? counts.get(mountName) ?? 0 : 0) : null;
-  const status = loadStatus({ mounted, enabled, pending, toolCount });
-  return { mountName: mountName ?? null, status, toolCount: toolCount ?? 0, registry: registry === true };
+  const observed = counts && mountName ? counts.get(mountName) : undefined;
+  const isEntry = observed !== undefined && typeof observed === 'object';
+  const toolCount = counts ? (isEntry ? (observed.toolCount ?? 0) : (observed ?? 0)) : null;
+  const observedOnDemand = isEntry && observed.onDemand === true;
+  const status = loadStatus({ mounted, enabled, pending, toolCount, onDemand: observedOnDemand });
+  return {
+    mountName: mountName ?? null,
+    status,
+    ready: status === 'loaded',
+    toolCount: toolCount ?? 0,
+    onDemand: status === 'loaded' && observedOnDemand,
+    registry: registry === true,
+  };
 }
 
 /** True when this status is something the user must act on. */

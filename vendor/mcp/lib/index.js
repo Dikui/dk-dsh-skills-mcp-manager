@@ -12,12 +12,13 @@ import { existsSync, readdirSync } from 'node:fs';
 import { createStore } from './store.js';
 import { scanAll } from './scan.js';
 import { probeMany, probeServer } from './probe.js';
-import { addServers, applyServerToTarget, removeServer, syncServer, snippetFor } from './ops.js';
+import { addServers, applyServerToTarget, removeServer, syncServer, snippetFor, updateDshOptions } from './ops.js';
 import { CLIENTS, CLIENT_BY_ID } from './adapters.js';
 import { redactServer, isSecretKey, isSecretValue, maskValue, dshMountName } from './canonical.js';
 import { toggleServer } from './toggle.js';
-import { countLiveTools, liveToolNames, loadRecord } from './load.js';
-import { mcpEntries } from './dsh.js';
+import { indexLiveTools, liveToolNames, loadRecord } from './load.js';
+import { decodeDshEntry, effectiveRowConfig, mcpEntries, validateDshOptionsPatch } from './dsh.js';
+import { readDshPatchServers } from './dsh-patch.js';
 
 export const name = 'mcp-manager';
 
@@ -66,6 +67,10 @@ const STATUS_BY_CODE = new Map([
   ['error.dsh.noEntry', 409],
   ['error.dsh.noHmr', 501],
   ['error.dsh.retry', 500],
+  ['error.dsh.conflict', 409],
+  ['error.dsh.unparseablePatch', 422],
+  ['error.dsh.backupFailed', 500],
+  ['error.dsh.write', 500],
 ]);
 
 function statusFor(result) {
@@ -310,7 +315,7 @@ export function apply(ctx, config = {}) {
     const deadline = Date.now() + budgetMs;
     for (;;) {
       const row = mcpEntries(configEditor()).find((item) => {
-        const config = { ...item.inherited, ...item.override };
+        const config = effectiveRowConfig(item);
         return (config.serverName ?? item.entry?.id) === name;
       });
       if (row) return row.entry?.id ?? true;
@@ -331,10 +336,32 @@ export function apply(ctx, config = {}) {
     const deadline = Date.now() + budgetMs;
     for (;;) {
       const names = liveToolNames(toolRegistry());
-      const count = names ? countLiveTools(names, mountName) : 0;
-      if (count > 0) return count;
-      if (Date.now() >= deadline) return count;
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      let ready = false;
+      let toolCount = 0;
+      if (names) {
+        const mountSet = new Set([mountName]);
+        const onDemandMounts = new Set();
+        const seenLive = new Set();
+        for (const row of mcpEntries(configEditor())) {
+          const decoded = decodeDshEntry(row.entry, effectiveRowConfig(row));
+          if (!decoded.name) continue;
+          seenLive.add(decoded.name);
+          mountSet.add(decoded.name);
+          if (decoded.dshOptions?.toolLoading === 'on-demand') onDemandMounts.add(decoded.name);
+        }
+        for (const item of readDshPatchServers(profileDir)) {
+          if (!item.name || seenLive.has(item.name)) continue;
+          mountSet.add(item.name);
+          if (item.dshOptions?.toolLoading === 'on-demand') onDemandMounts.add(item.name);
+        }
+        const counts = indexLiveTools(names, [...mountSet], { onDemandMounts });
+        const obs = counts.get(mountName);
+        toolCount = obs?.toolCount ?? 0;
+        ready = Boolean(obs && (obs.onDemand || obs.toolCount > 0));
+      }
+      if (ready || Date.now() >= deadline) return { ready, toolCount };
+      const waitMs = Math.min(300, Math.max(0, deadline - Date.now()));
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
     }
   }
 
@@ -363,9 +390,26 @@ export function apply(ctx, config = {}) {
      */
     const state = snapshot(true);
     const known = state.servers.find((item) => item.name === (body.name ?? body.server?.name));
-    const server = known?.canonical ?? body.server;
+    let server = known?.canonical ?? body.server;
     if (!server) return { ok: false, code: 'error.server.missing', error: `unknown server ${body.name}` };
     const target = body.target ?? {};
+    if (target.clientId === 'dsh') {
+      const rawOptions = {
+        ...(body.dshOptions && typeof body.dshOptions === 'object' ? body.dshOptions : {}),
+        ...(body.toolLoading !== undefined ? { toolLoading: body.toolLoading } : {}),
+        ...(body.catalogDescriptionMaxLength !== undefined ? { catalogDescriptionMaxLength: body.catalogDescriptionMaxLength } : {}),
+      };
+      if (rawOptions.toolLoading !== undefined || rawOptions.catalogDescriptionMaxLength !== undefined) {
+        const validated = validateDshOptionsPatch(rawOptions, { requireAny: false });
+        if (!validated.ok) return validated;
+        const existingDsh = known?.targets?.find((item) => item.clientId === 'dsh')?.dshOptions;
+        server = {
+          ...server,
+          ...(existingDsh ? { toolLoading: existingDsh.toolLoading, catalogDescriptionMaxLength: existingDsh.catalogDescriptionMaxLength } : {}),
+          ...validated.options,
+        };
+      }
+    }
     const expectedHash = body.expectedHash ?? state.locations.find((item) => item.clientId === target.clientId && item.scope === target.scope && item.path === target.path)?.hash ?? undefined;
     return applyServerToTarget({ store, configEditor: configEditor(), profileDir }, { ...target, server, expectedHash, force: body.force === true, reuseName: body.reuseName !== false });
   }
@@ -404,6 +448,7 @@ export function apply(ctx, config = {}) {
       config: body.config,
       server: body.server,
       target,
+      dshOptions: body.dshOptions,
       projectRoots: projectRoots(),
       expectedHash,
       force: body.force === true,
@@ -435,8 +480,23 @@ export function apply(ctx, config = {}) {
     /* Same rule as opApply: the host holds the real definition, the client does not. */
     const state = snapshot(true);
     const known = state.servers.find((item) => item.name === (body.name ?? body.server?.name));
-    const server = known?.canonical ?? body.server;
+    let server = known?.canonical ?? body.server;
     if (!server) return { ok: false, code: 'error.server.missing', error: `unknown server ${body.name}` };
+    const rawOptions = {
+      ...(body.dshOptions && typeof body.dshOptions === 'object' ? body.dshOptions : {}),
+      ...(body.toolLoading !== undefined ? { toolLoading: body.toolLoading } : {}),
+      ...(body.catalogDescriptionMaxLength !== undefined ? { catalogDescriptionMaxLength: body.catalogDescriptionMaxLength } : {}),
+    };
+    if (rawOptions.toolLoading !== undefined || rawOptions.catalogDescriptionMaxLength !== undefined) {
+      const validated = validateDshOptionsPatch(rawOptions, { requireAny: false });
+      if (!validated.ok) return validated;
+      const existingDsh = known?.targets?.find((item) => item.clientId === 'dsh')?.dshOptions;
+      server = {
+        ...server,
+        ...(existingDsh ? { toolLoading: existingDsh.toolLoading, catalogDescriptionMaxLength: existingDsh.catalogDescriptionMaxLength } : {}),
+        ...validated.options,
+      };
+    }
     const expectedHashes = Object.fromEntries(state.locations.map((item) => [`${item.clientId}:${item.scope}:${item.path}`, item.hash]));
     return syncServer({ store, configEditor: configEditor(), profileDir }, { server, targets: body.targets ?? [], expectedHashes, force: body.force === true });
   }
@@ -542,7 +602,7 @@ export function apply(ctx, config = {}) {
       };
     }
 
-    const toolCount = await waitForTools(mountName, options.retryTimeoutMs);
+    const waited = await waitForTools(mountName, options.retryTimeoutMs);
     const after = snapshot(false).servers.find((item) => item.name === name);
     const load = after?.load ?? loadRecord({ mountName, mounted: true, enabled: true, pending: false, counts: null, registry: false });
 
@@ -554,7 +614,7 @@ export function apply(ctx, config = {}) {
       before,
       load,
       loaded: load?.status === 'loaded',
-      toolCount,
+      toolCount: after?.load?.toolCount ?? waited.toolCount,
       warnings,
       application: enabled?.application ?? null,
       restartReason: enabled?.restartReason ?? null,
@@ -562,10 +622,34 @@ export function apply(ctx, config = {}) {
     };
   }
 
+  async function opDshOptions(body = {}) {
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    if (!name) return { ok: false, code: 'error.input', error: 'name is required' };
+    const rawOptions = {
+      ...(body.options && typeof body.options === 'object' ? body.options : {}),
+      ...(body.toolLoading !== undefined ? { toolLoading: body.toolLoading } : {}),
+      ...(body.catalogDescriptionMaxLength !== undefined ? { catalogDescriptionMaxLength: body.catalogDescriptionMaxLength } : {}),
+    };
+    const validated = validateDshOptionsPatch(rawOptions);
+    if (!validated.ok) return validated;
+    const state = snapshot(true);
+    const node = state.servers.find((item) => item.name === name);
+    if (!node) return { ok: false, code: 'error.server.missing', error: `unknown server ${name}` };
+    const dshTarget = node.targets.find((item) => item.clientId === 'dsh');
+    if (!dshTarget) return { ok: false, code: 'error.dsh.notMounted', error: `${name} is not mounted in DeepSeek Harness` };
+    const mountName = dshTarget.mountedAs ?? dshTarget.server?.mountName ?? dshMountName(name);
+    const result = await updateDshOptions(
+      { store, configEditor: configEditor(), profileDir },
+      { name, mountName, entryId: dshTarget.entryId, ...validated.options },
+    );
+    if (!result.ok) return result;
+    return { ...result, state: snapshot(body.reveal === true) };
+  }
+
   const actions = {
     scan: opScan, probe: opProbe, apply: opApply, add: opAdd,
     remove: opRemove, sync: opSync, snippet: opSnippet, reveal: opReveal,
-    toggle: opToggle, restore: opRestore, retry: opRetry,
+    toggle: opToggle, restore: opRestore, retry: opRetry, 'dsh-options': opDshOptions,
     history: () => ({ ok: true, writes: store.recentWrites(100), backups: store.listBackups(100) }),
   };
 

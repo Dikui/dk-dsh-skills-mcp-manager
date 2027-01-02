@@ -11,7 +11,7 @@
 import { CLIENTS, resolveClientPaths } from './adapters.js';
 import { decodeEntry, definitionHash, dshMountName, redactServer } from './canonical.js';
 import { readContainer, readTomlServers, readYamlServers } from './surgical.js';
-import { mcpEntries, decodeDshEntry } from './dsh.js';
+import { mcpEntries, decodeDshEntry, effectiveRowConfig } from './dsh.js';
 import { readDshPatchServers } from './dsh-patch.js';
 import { indexLiveTools, liveToolNames, loadRecord } from './load.js';
 
@@ -65,7 +65,7 @@ function readDsh(configEditor, profileDir) {
   const rows = mcpEntries(configEditor);
   const servers = {};
   for (const row of rows) {
-    const config = { ...row.inherited, ...row.override };
+    const config = effectiveRowConfig(row);
     const decoded = decodeDshEntry(row.entry, config);
     decoded.rowId = row.entry?.id;
     servers[decoded.name] = decoded;
@@ -134,14 +134,19 @@ function foldDshNames(matrix, sources, store) {
          rather than moving targets onto a node that does not exist. */
       matrix.delete(key);
       node.name = display;
+      node.canonical = { ...node.canonical, name: display, mountName: key };
       for (const item of node.targets) item.mountedAs = key;
       matrix.set(display, node);
       continue;
     }
-    // Move this node's targets onto the display-named node.
+    // Move this node's targets onto the display-named node and promote DSH canonical.
+    const targetNode = matrix.get(display);
     for (const item of node.targets) {
       item.mountedAs = key;
-      matrix.get(display).targets.push(item);
+      targetNode.targets.push(item);
+    }
+    if (node.targets.some((item) => item.clientId === 'dsh')) {
+      targetNode.canonical = { ...node.canonical, name: display, mountName: key };
     }
     matrix.delete(key);
   }
@@ -199,6 +204,7 @@ export function scanAll({ store, configEditor, projectRoots = [], reveal = false
       // Only a Loader row can be switched: the switch unmounts the DSH plugin.
       entryId: server.entryId ?? null,
       pending: server.pending === true,
+      ...(clientId === 'dsh' && server.dshOptions ? { dshOptions: server.dshOptions } : {}),
       server: redactServer(server, reveal),
     };
     node.targets.push(target);
@@ -249,6 +255,7 @@ export function scanAll({ store, configEditor, projectRoots = [], reveal = false
           pending: server.pending === true,
           secrets: (server.secrets ?? []).map((item) => item.key),
           timeoutMs: server.timeoutMs,
+          ...(server.dshOptions ? { dshOptions: server.dshOptions } : {}),
           server: redactServer(server, reveal),
         })),
       });
@@ -323,7 +330,14 @@ export function scanAll({ store, configEditor, projectRoots = [], reveal = false
     return target.mountedAs ?? target.server?.mountName ?? dshMountName(node.name);
   };
   const mountNames = [...matrix.values()].map(mountOf).filter((name) => typeof name === 'string' && name);
-  const counts = registry ? indexLiveTools(registryNames, [...new Set(mountNames)]) : null;
+  const onDemandMounts = new Set();
+  for (const node of matrix.values()) {
+    const dshTarget = node.targets.find((item) => item.clientId === 'dsh');
+    if (!dshTarget) continue;
+    const mount = mountOf(node);
+    if (mount && dshTarget.dshOptions?.toolLoading === 'on-demand') onDemandMounts.add(mount);
+  }
+  const counts = registry ? indexLiveTools(registryNames, [...new Set(mountNames)], { onDemandMounts }) : null;
 
   for (const node of matrix.values()) {
     const mountName = mountOf(node);
@@ -363,6 +377,7 @@ export function scanAll({ store, configEditor, projectRoots = [], reveal = false
       if (!other) continue;
       if (target.fingerprint !== definitionHash(canonical)) drift.push({ clientId: target.clientId, scope: target.scope, path: target.path });
     }
+    const dshTarget = node.targets.find((target) => target.clientId === 'dsh');
     return {
       name: node.name,
       transport: canonical.transport,
@@ -374,6 +389,7 @@ export function scanAll({ store, configEditor, projectRoots = [], reveal = false
       targets: node.targets,
       drift,
       load: node.load,
+      ...(dshTarget?.dshOptions ? { dshOptions: dshTarget.dshOptions } : {}),
       canonical: redactServer(canonical, reveal),
     };
   }).sort((a, b) => b.clientCount - a.clientCount || a.name.localeCompare(b.name));
